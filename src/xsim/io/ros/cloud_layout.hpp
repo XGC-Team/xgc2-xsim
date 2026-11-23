@@ -27,4 +27,21 @@ inline sensor_msgs::PointCloud2 cloudPointLayout(bool with_bodies) {
   cloud.is_bigendian = false;
   return cloud;
 }
+
+inline sensor_msgs::PointCloud2 beamCloudLayout() {
+  sensor_msgs::PointCloud2 cloud;
+  const char* names[] = {"x", "y", "z", "dx", "dy", "dz", "range", "hit", "vehicle_id"};
+  cloud.fields.resize(9);
+  for (std::size_t i = 0; i < cloud.fields.size(); ++i) {
+    auto& field = cloud.fields[i];
+    field.name = names[i];
+    field.offset = 4 * i;
+    field.count = 1;
+    field.datatype = i == 8 ? sensor_msgs::PointField::INT32 : sensor_msgs::PointField::FLOAT32;
+  }
+  cloud.height = 1;
+  cloud.point_step = 36;
+  cloud.is_dense = true;
+  return cloud;
+}
 } // namespace xsim

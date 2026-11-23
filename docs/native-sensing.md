@@ -7,6 +7,20 @@ Auto attempts the native GPU implementation and keeps the requested CPU sensor
 configuration when that implementation is unavailable. Explicit GPU errors are
 reported rather than represented as CPU execution.
 
+A saved `sceneAsset.pointCloud` supplies the Scene adapter's reference cloud
+and point-only sensors. A raycast/depth sensor with `publishBeams: true`
+uses XSim's compiled obstacle geometry even when a saved cloud is present.
+Its two world-frame outputs share the simulation scan stamp. The points topic
+contains the hit endpoints. Beams include every requested ray, with float32
+origin `x y z`, unit direction `dx dy dz`, `range`, `hit`, and int32
+`vehicle_id` at byte 32 (36 bytes per record). Misses carry the maximum
+range and `hit=0`. Static geometry and misses carry `vehicle_id=-1`.
+Saved XYZ alone provides no raycast geometry. With a saved cloud attached,
+beam requests require a compiled scene with raycastable parts or an explicitly
+declared empty geometry source. Core forwards the asset's obstacle input
+format in `sceneAsset.obstacleInputFormat`. Earlier frozen sessions without
+that field work when the compiled scene contains parts.
+
 The CPU engine is the shared Math scene library. `libxgc2-sensing-gpu` owns the
 MARSIM renderer and GPU point filtering, and `libxgc2-sensing-dev` owns the C ABI
 and loader headers. Neither package requires an XSim process. The scene adapter

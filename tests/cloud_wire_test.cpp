@@ -87,4 +87,12 @@ int main() {
     expectField(body.fields[a], std::string(1, "xyz"[a]), a * 4,
                 sensor_msgs::PointField::FLOAT32);
   roundTrip(body, 17);
+
+  const auto beams = xsim::beamCloudLayout();
+  const char* ray_fields[] = {"x", "y", "z", "dx", "dy", "dz", "range", "hit", "vehicle_id"};
+  assert(beams.fields.size() == 9 && beams.point_step == 36);
+  for (unsigned i = 0; i < 9; ++i)
+    expectField(beams.fields[i], ray_fields[i], 4 * i,
+                i == 8 ? sensor_msgs::PointField::INT32 : sensor_msgs::PointField::FLOAT32);
+  roundTrip(beams, 17);
 }

@@ -107,7 +107,6 @@ void RosEntity::bind() {
   }
   if (e->sensor) {
     cloud_message.header.frame_id = e->sensor->frame;
-    beam_message.header.frame_id = e->sensor->frame;
     cloud.bind(input->advertise<sensor_msgs::PointCloud2>(e->sensor->topic, 1), cloud_metrics);
     const auto layout = cloudPointLayout(e->sensor->with_bodies);
     cloud_message.fields = layout.fields;
@@ -117,9 +116,8 @@ void RosEntity::bind() {
     cloud_message.is_bigendian = layout.is_bigendian;
     if(e->sensor->publish_beams){
       beams.bind(input->advertise<sensor_msgs::PointCloud2>("/"+e->config.name+"/simple_lidar/beams",1), cloud_metrics);
-      beam_message.height=1;beam_message.is_dense=true;beam_message.point_step=e->sensor->with_bodies?36:32;
-      const char* names[]={"x","y","z","dx","dy","dz","range","hit","vehicle_id"};
-      for(unsigned a=0;a<(e->sensor->with_bodies?9u:8u);++a){sensor_msgs::PointField f;f.name=names[a];f.offset=a*4;f.datatype=a==8?sensor_msgs::PointField::INT32:sensor_msgs::PointField::FLOAT32;f.count=1;beam_message.fields.push_back(f);}
+      beam_message = beamCloudLayout();
+      beam_message.header.frame_id = e->sensor->frame;
     }
   }
   reconcile();

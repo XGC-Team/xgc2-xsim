@@ -101,8 +101,8 @@ int main(int argc, char **argv) {
     }
   }
   {
-    // A saved point cloud is a frozen asset fact (sceneAsset.pointCloud). It, and nothing next to
-    // the scene file, moves the cloud to the scene adapter: no entity sensor and no reference topic.
+    // A saved cloud assigns the reference and point-only scans to Scene.
+    // A complete-beam sensor retains native XSim geometry and its sibling hit cloud.
     auto sensed = frozen_fixture(root + "/gpu-depth_frustum.input.json");
     sensed["visualizationTopics"] = xsim::Json::array({{{"topic", "/xgc/scene/reference_cloud"},
       {"messageType", "sensor_msgs/PointCloud2"}, {"role", "semantic"}, {"visible3d", true}}});
@@ -118,6 +118,16 @@ int main(int argc, char **argv) {
     reduced.erase("reference_cloud_topic");
     for (auto &entity : reduced["entities"]) entity.erase("sensor");
     assert(moved == reduced);
+    auto beam_input = saved;
+    auto &selected = beam_input["robots"][0]["binding"]["simulationSensors"]["simpleLidar"];
+    selected["publishBeams"] = true;
+    selected["acceleration"] = "cpu";
+    const auto beam_config = config_for(beam_input);
+    assert(!beam_config.contains("reference_cloud_topic"));
+    assert(beam_config.at("scene").at("saved_cloud_obstacle_format") == "");
+    assert(beam_config.at("entities").at(0).at("sensor").at("publish_beams") == true);
+    beam_input["sceneAsset"]["obstacleInputFormat"] = "geometry";
+    assert(config_for(beam_input).at("scene").at("saved_cloud_obstacle_format") == "geometry");
     // The sensor selection is still validated; only its publisher moved.
     auto invalid = saved;
     invalid["robots"][0]["binding"]["simulationSensors"]["simpleLidar"]["hRes"] = 4097;

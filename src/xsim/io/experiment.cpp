@@ -171,8 +171,8 @@ Json experiment_config(const Json &input, int64_t epoch_ns, const std::string &s
   if (phase_t0_ns) config["phase_t0_ns"] = *phase_t0_ns;
   // The frozen asset facts are read once by Core. A saved point cloud
   // (sceneAsset.pointCloud) is published by the scene adapter's native lidar
-  // engine, so this process neither opens manifest.json nor publishes a second
-  // reference cloud or entity sensors.
+  // engine for point-only sensors. Complete beams always use the native
+  // scene geometry. The reference topic still has a single publisher.
   bool saved_cloud = false;
   if (input.contains("sceneAsset") && !input.at("sceneAsset").is_null()) {
     const auto& scene_asset = input.at("sceneAsset");
@@ -257,7 +257,12 @@ Json experiment_config(const Json &input, int64_t epoch_ns, const std::string &s
     const auto authored_lidar = authored_sensors.value("simpleLidar", Json(false));
     entity["body_returns"] = authored_lidar.is_object() ? authored_lidar.value("bodyReturns", false) : false;
     const auto desired_sensor = sensor(authored_sensors, ns, backend);
-    if (!desired_sensor.is_null() && !saved_cloud) entity["sensor"] = desired_sensor;
+    if (!desired_sensor.is_null() &&
+        (!saved_cloud || (scene_backend == "xsim" && desired_sensor.at("publish_beams").get<bool>()))) {
+      entity["sensor"] = desired_sensor;
+      if (saved_cloud) config["scene"]["saved_cloud_obstacle_format"] =
+          input.at("sceneAsset").value("obstacleInputFormat", std::string{});
+    }
     (void)parse_entity(entity);
     if (self_slot) config["ros_node_name"] = body;
     config["entities"].push_back(std::move(entity));

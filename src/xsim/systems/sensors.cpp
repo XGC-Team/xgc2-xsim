@@ -90,6 +90,9 @@ Sensors::Sensors(const Json &j, unsigned workers, std::chrono::milliseconds init
   }
   if (j.contains("obstacles"))
     throw std::invalid_argument("scene.obstacles is retired; supply scene.document with named parts");
+  const auto source = j.find("saved_cloud_obstacle_format");
+  if (source != j.end() && (!j.contains("document") || (obstacles_.empty() && *source != "geometry")))
+    throw std::invalid_argument("complete beams with a saved point cloud require authored raycast geometry");
   // One immutable compiled geometry/index for this world, never one map per
   // robot. A static document publishes it immediately. A dynamic document
   // keeps the same object but does not scan until an external state arrives.
@@ -894,12 +897,14 @@ void Sensors::work(bool gpu) {
             else {
               s.cpu->scanBeamsInto(sample.position,sample.orientation,s.others,&s.beams);
               const auto& scan=s.beams;
-              const size_t point_stride=s.with_bodies?16:12,beam_stride=s.with_bodies?36:32;
+              const size_t point_stride=s.with_bodies?16:12,beam_stride=36;
               data.clear();beam_data.resize(scan.size()*beam_stride);size_t at=0;
               float origin[3];for(int k=0;k<3;++k)origin[k]=scan.origin[k];
               for(size_t i=0;i<scan.size();++i) {
                 float record[8];for(int k=0;k<3;++k){record[k]=origin[k];record[3+k]=scan.direction[i][k];}record[6]=scan.range[i];record[7]=scan.hit[i]?1.f:0.f;
-                std::memcpy(beam_data.data()+at,record,32);if(s.with_bodies)std::memcpy(beam_data.data()+at+32,&scan.vehicle_id[i],4);at+=beam_stride;
+                std::memcpy(beam_data.data()+at,record,32);
+                std::memcpy(beam_data.data()+at+32,&scan.vehicle_id[i],4);
+                at+=beam_stride;
                 if(scan.hit[i]){const auto p=scan.point(i);float xyz[3]={float(p.x()),float(p.y()),float(p.z())};const auto old=data.size();data.resize(old+point_stride);std::memcpy(data.data()+old,xyz,12);if(s.with_bodies)std::memcpy(data.data()+old+12,&scan.vehicle_id[i],4);}
               }
             }

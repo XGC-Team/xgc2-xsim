@@ -182,11 +182,11 @@ void raycast_and_noise() {
 
 // The beam records and the point cloud of a sensor that observes the other robots: the layout of the ROS messages
 // (x y z dx dy dz range hit vehicle_id, 36 bytes; points x y z vehicle_id, 16 bytes).
-void beams_and_bodies() {
+void beams_and_bodies(bool bodies) {
   Sensors sensors(sceneFixture(world()), 2);
-  auto source = entity(1, "source"), body = entity(2, "body", true);
+  auto source = entity(1, "source"), body = entity(2, "body", bodies);
   source->sensor = sensors.prepare(source, {{"h_res", 48}, {"v_res", 6}, {"h_fov_deg", 90}, {"v_fov_deg", 20},
-      {"range", 14}, {"world_bodies", true}, {"publish_beams", true}, {"rate_hz", 10}});
+      {"range", 14}, {"world_bodies", bodies}, {"publish_beams", true}, {"rate_hz", 10}});
   scene::SensorConfig c;
   c.h_res = 48;
   c.v_res = 6;
@@ -199,10 +199,13 @@ void beams_and_bodies() {
   frame.states = {state(source, epoch, {0, 0, .5}), state(body, epoch, {3, .2, .5})};
   sensors.submit_frame(frame);
   Bytes cloud, beams;
-  receive(source->sensor, cloud, beams);
+  assert(receive(source->sensor, cloud, beams).stamp == epoch);
   scene::BeamScan scan;
-  lidar->scanBeamsInto({0, 0, .5}, Eigen::Quaterniond::Identity(), {{2, {3, .2, .5}, .3}}, &scan);
+  std::vector<scene::VehicleBody> targets;
+  if (bodies) targets.push_back({2, {3, .2, .5}, .3});
+  lidar->scanBeamsInto({0, 0, .5}, Eigen::Quaterniond::Identity(), targets, &scan);
   assert(scan.size() == 48 * 6 && beams.size() == scan.size() * 36);
+  const size_t point_stride = bodies ? 16 : 12;
   size_t hits = 0, on_body = 0;
   for (size_t i = 0; i < scan.size(); ++i) {
     const size_t at = i * 36;
@@ -215,16 +218,49 @@ void beams_and_bodies() {
     assert(integer(beams, at + 32) == scan.vehicle_id[i]);
     if (!scan.hit[i]) continue;
     const auto point = scan.point(i);
-    const size_t out = hits * 16;
-    assert(out + 16 <= cloud.size());
+    const size_t out = hits * point_stride;
+    assert(out + point_stride <= cloud.size());
     for (int k = 0; k < 3; ++k) assert(number(cloud, out + 4 * size_t(k)) == float(point[k]));
-    assert(integer(cloud, out + 12) == scan.vehicle_id[i]);
+    if (bodies) assert(integer(cloud, out + 12) == scan.vehicle_id[i]);
     on_body += scan.vehicle_id[i] == 2;
     ++hits;
   }
   // The other robot is seen, the sensor's own body is not an obstacle to itself, and every hit is accounted for.
-  assert(hits > 0 && on_body > 0 && cloud.size() == hits * 16);
+  assert(hits > 0 && (on_body > 0) == bodies && cloud.size() == hits * point_stride);
   sensors.stop();
+}
+
+void saved_reference_needs_beam_geometry() {
+  auto empty = sceneFixture({{"obstacles", Json::array()}});
+  for (const auto& format : {"", "pointcloud", "geometry"}) {
+    const Json no_document{{"saved_cloud_obstacle_format", format}};
+    bool refused = false;
+    try { Sensors missing(no_document, 1); } catch (const std::invalid_argument&) { refused = true; }
+    assert(refused);
+    empty["saved_cloud_obstacle_format"] = format;
+    if (std::string(format) != "geometry") {
+      refused = false;
+      try { Sensors cloud_only(empty, 1); } catch (const std::invalid_argument&) { refused = true; }
+      assert(refused);
+    }
+  }
+  Sensors sky(empty, 1);
+  const auto source = entity(1, "empty");
+  source->sensor = sky.prepare(source, {{"h_res", 3}, {"v_res", 2}, {"range", 7}, {"publish_beams", true}});
+  Frame frame;
+  frame.stamp = epoch;
+  frame.states = {state(source, epoch, {0,0,0})};
+  sky.submit_frame(frame);
+  Bytes cloud, beams;
+  receive(source->sensor, cloud, beams);
+  assert(cloud.empty() && beams.size() == 6 * 36);
+  for (size_t at = 0; at < beams.size(); at += 36)
+    assert(number(beams, at + 24) == 7.f && number(beams, at + 28) == 0.f && integer(beams, at + 32) == -1);
+  sky.stop();
+  auto geometry = sceneFixture(world());
+  geometry["saved_cloud_obstacle_format"] = "";
+  Sensors supported(geometry, 1);
+  supported.stop();
 }
 
 // Penetrating sensors sample the scene at their own spacing and buried policy; depth sensors are pinhole cameras.
@@ -427,7 +463,9 @@ void fleet_on_workers() {
 
 int main() {
   raycast_and_noise();
-  beams_and_bodies();
+  beams_and_bodies(false);
+  beams_and_bodies(true);
+  saved_reference_needs_beam_geometry();
   penetrating_and_depth();
   scene_forms();
   reference_cloud();
