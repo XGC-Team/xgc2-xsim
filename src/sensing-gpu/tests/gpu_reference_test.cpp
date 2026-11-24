@@ -23,6 +23,14 @@ int main() {
     original.load(map.data(), map.size() / 3, metadata(&configs[i]));
     references[i] = original.scan({0, double(i), 0}, Eigen::Quaterniond::Identity(), 1700000000);
     assert(!references[i].empty());
+    // Both readback paths use their requested rectangle to size scratch storage.
+    std::vector<float> depth;
+    for (int scale : {1, 2}) {
+      const int cols = 11 * scale, rows = 7 * scale;
+      readDepthPixels(depth, 0, 0, cols, rows);
+      assert(depth.size() == size_t(cols) * size_t(rows));
+      for (float value : depth) assert(value >= 0.0f && value <= 1.0f);
+    }
   }
   const auto *api = xgc2_sensing_gpu_entry(XGC2_SENSING_GPU_ABI);
   char error[512] = {};

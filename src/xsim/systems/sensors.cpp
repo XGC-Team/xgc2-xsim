@@ -49,7 +49,7 @@ bool same_observation(const Sample &a, const Sample &b) {
 void scan_gpu(Sensor& s, const Sample& sample, const xgc2_sensing_gpu_api& api, std::vector<uint8_t>& data) {
   using namespace xgc2_math::scene;
   const auto& c = s.body_config;
-  const bool raster = c.mode == SensorConfig::kRaycast && (s.publish_beams || !s.others.empty());
+  const bool raster = c.mode == SensorConfig::kRaycast && !s.others.empty();
   auto grow = [](void* context, size_t bytes) -> void* {
     auto& records = *static_cast<std::vector<uint8_t>*>(context);
     try { records.resize(bytes); return records.data(); } catch (...) { return nullptr; }
@@ -88,7 +88,7 @@ void scan_gpu(Sensor& s, const Sample& sample, const xgc2_sensing_gpu_api& api, 
       }
     });
     mergeBodyRays(c, s.others, &beams);
-    cloud.reserve(s.others.empty() ? count : beams.size());
+    cloud.reserve(beams.size());
     size_t hit = 0;
     for (size_t i = 0; i < beams.size(); ++i) {
       if (s.gpu_ranges[i] > 0 && hit >= count) throw std::runtime_error("GPU point/range count mismatch");
@@ -98,18 +98,9 @@ void scan_gpu(Sensor& s, const Sample& sample, const xgc2_sensing_gpu_api& api, 
     }
     if (hit != count) throw std::runtime_error("GPU point/range count mismatch");
   } else {
-    struct Returns {
-      xgc2_math::scene::detail::PackedCloudSink& cloud;
-      BeamScan* beams;
-      void push(const Eigen::Vector3d& p, int id) {
-        cloud.push(p, id);
-        if (beams) beams->push(p, id);
-      }
-    } returns{cloud, s.publish_beams ? &beams : nullptr};
     cloud.reserve(count);
-    if (s.publish_beams) beams.reserve(count);
-    for (size_t i = 0; i < count; ++i) returns.push(point(i), -1);
-    if (!s.others.empty()) sampleBodyReturns(c, sample.position, q, s.others, returns);
+    for (size_t i = 0; i < count; ++i) cloud.push(point(i), -1);
+    if (!s.others.empty()) sampleBodyReturns(c, sample.position, q, s.others, cloud);
   }
   cloud.finish();
 }
@@ -447,17 +438,18 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
   const auto backend = j.value("backend", std::string("cpu"));
   if (backend != "auto" && backend != "cpu" && backend != "gpu")
     throw std::invalid_argument("backend must be auto, cpu or gpu");
+  s->publish_beams = j.value("publish_beams", false);
+  if (backend == "gpu" && s->publish_beams)
+    throw std::invalid_argument("GPU lidar does not support publish_beams; select cpu or auto");
   const bool automatic = backend == "auto";
-  s->gpu = backend != "cpu";
+  s->gpu = backend != "cpu" && !s->publish_beams;
   if (dynamic_scene_ && s->gpu) {
     if (!automatic)
       throw std::invalid_argument("GPU sensor backend does not support dynamic scene obstacles");
     s->gpu = false;
   }
   const bool requested_bodies = j.value("world_bodies",false);
-  s->with_bodies=requested_bodies;s->publish_beams=j.value("publish_beams",false);
-  // Preserve the historical Auto backend for existing complete-ray experiments.
-  if (s->publish_beams && automatic) s->gpu = false;
+  s->with_bodies = requested_bodies;
   xgc2_math::scene::SensorConfig c;
   c.scan_frame = xgc2_math::scene::parseScanFrame(j.value("scan_frame", std::string("body_attached")));
   c.range = j.value("range", 20.0);
@@ -482,6 +474,8 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
   c.penetrating_keep_buried = j.value("keep_buried",buried_);
   c.surface_spacing=j.value("surface_spacing",spacing_);
   c.penetrating_heading_crop=j.value("heading_crop",false);
+  if (c.penetrating_heading_crop && c.scan_frame == xgc2_math::scene::ScanFrame::WorldAligned)
+    throw std::invalid_argument("heading_crop requires body_attached scan_frame");
   c.heading_cos_min=j.value("heading_cos_min",0.0);
   c.vertical_slab_tan=j.value("vertical_slab_tan",0.5773502691896258);
   const auto mode = j.value("mode", std::string("raycast"));
@@ -500,6 +494,7 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
   } else throw std::invalid_argument("unknown sensor model");
   s->body_config = c;
   auto prepare_cpu = [&] {
+    s->body_config = c;
     s->with_bodies = requested_bodies;
     s->cpu = std::make_unique<xgc2_math::scene::WorldLidar>(c);
     const bool custom = c.mode == xgc2_math::scene::SensorConfig::kPenetrating &&
@@ -535,7 +530,8 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
     m.backend = "gpu";
     m.observation_model = "lidar_scan";
     m.range_m = c.range;
-    m.min_range_m = c.min_range;
+    m.min_range_m = j.value("min_range", 0.1);
+    s->body_config.min_range = m.min_range_m;
     m.h_fov_deg = c.h_fov_deg;
     m.v_fov_deg = c.v_fov_deg;
     m.h_res = c.h_res;

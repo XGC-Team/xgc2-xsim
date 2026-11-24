@@ -41,6 +41,9 @@ int main(int argc, char **argv) {
     auto cpu = entity(100);
     cpu->sensor = sensors.prepare(cpu, {{"backend", "cpu"}, {"h_res", 8}, {"v_res", 2}});
     assert(!dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD));
+    auto automatic = sensors.prepare(cpu, {{"backend", "auto"}, {"publish_beams", true}});
+    assert(!automatic->gpu && automatic->cpu->config().min_range == 0);
+    assert(!dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD));
     auto bad = config(); bad["v_res"] = 0;
     bool refused = false;
     try { sensors.prepare(entity(101), bad); }
@@ -75,9 +78,9 @@ int main(int argc, char **argv) {
       refused = true;
     }
     assert(refused);
-    auto automatic = config(); automatic["backend"] = "auto";
+    auto automatic = config(); automatic["backend"] = "auto"; automatic.erase("min_range");
     auto fallback = sensors.prepare(b, automatic);
-    assert(!fallback->gpu && fallback->cpu);
+    assert(!fallback->gpu && fallback->cpu && fallback->body_config.min_range == 0);
     sensors.stop();
   } else {
     a->sensor = sensors.prepare(a, config());

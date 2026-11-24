@@ -61,6 +61,12 @@ void framebuffer_size_callback(GLFWwindow* window, int screen_width, int screen_
 
 inline unsigned xgc2_glfw_context_users = 0;
 
+inline float* readDepthPixels(std::vector<float>& pixels, int x, int y, int image_width, int image_height) {
+    pixels.resize(size_t(image_width) * size_t(image_height));
+    glReadPixels(x, y, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT, pixels.data());
+    return pixels.data();
+}
+
 class opengl_pointcloud_render
 {
     public:
@@ -812,7 +818,7 @@ void opengl_pointcloud_render::render_dynclouds_on_depthimage(cv::Mat& depth_ima
 
         // project to depth image and interline
         float depth = temp_point_cam.norm();
-        if(depth > far || depth < near)
+        if(depth <= 0.0f || depth > far || depth < near)
             continue;
 
         Eigen::Vector3f temp_point_cam_norm = temp_point_cam.normalized();
@@ -829,7 +835,7 @@ void opengl_pointcloud_render::render_dynclouds_on_depthimage(cv::Mat& depth_ima
             if(depth_image.at<float>(cen_fi_index,cen_theta_index) > depth)
                 depth_image.at<float>(cen_fi_index,cen_theta_index) = depth;
         }else{
-            const float cover_angle = asin(cover_dis / depth) * 180.0 / M_PI;
+            const float cover_angle = asin(std::min(1.0f, cover_dis / depth)) * 180.0 / M_PI;
             const int horizontal_cover = ceil(cover_angle / horizontal_step);
             const int vertical_cover = ceil(cover_angle / vertical_step);
 
@@ -1328,12 +1334,7 @@ void opengl_pointcloud_render::read_depth( int depth_buffer_precision , std::vec
 
         int image_width = width;
         int image_height = height;
-        depth_pixels.resize(size_t(width)*height);
-        float* mypixels = depth_pixels.data();
-        // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
-        // (int)(5*width*(1-0.8*0.5*640.0*480.0))
-        // glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
-        glReadPixels( 0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, mypixels );
+        float* mypixels = readDepthPixels(depth_pixels, 0, 0, image_width, image_height);
 
         system_clock::time_point t_afterreadpixels = system_clock::now();
 
@@ -1508,12 +1509,7 @@ void opengl_pointcloud_render::read_depth2pointcloud( int depth_buffer_precision
 {
         int image_width = 2*width;
         int image_height = 2*height;
-        depth_pixels.resize(size_t(width)*height);
-        float* mypixels = depth_pixels.data();
-        // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
-        // (int)(5*width*(1-0.8*0.5*640.0*480.0))
-        glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
-        // glReadPixels( 0, 0, width, height, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mypixels );
+        float* mypixels = readDepthPixels(depth_pixels, 2*width, height-30, image_width, image_height);
 
         cv::Mat image_mat(image_height, image_width, CV_32F, mypixels);
         cv::Mat image_aft_flip;

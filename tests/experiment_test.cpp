@@ -41,18 +41,24 @@ int main(int argc, char **argv) {
     }
     try { input = frozen_fixture(input_path); }
     catch (const std::exception &) { if (entry.contains("expectedError")) continue; throw; }
-    // Two historical rejections are now supported. Keep the hashed source
-    // corpus intact and check the current contract on those exact inputs.
-    if (name == "reject-cpu-penetrating-beams" || name == "reject-gpu-beams") {
+    if (name == "reject-cpu-penetrating-beams") {
       const auto cfg = config_for(input);
       const auto& sensor = cfg.at("entities").at(0).at("sensor");
       assert(sensor.at("publish_beams") == true);
-      assert(sensor.at("mode") == (name == "reject-gpu-beams" ? "raycast" : "penetrating"));
-      assert(sensor.at("backend") == (name == "reject-gpu-beams" ? "gpu" : "auto"));
+      assert(sensor.at("mode") == "penetrating");
+      assert(sensor.at("backend") == "auto" && !sensor.contains("min_range"));
       continue;
     }
     if (entry.contains("expectedConfig")) {
-      const auto expected = xsim::load_json_object(root + "/" + entry.at("expectedConfig").get<std::string>());
+      auto expected = xsim::load_json_object(root + "/" + entry.at("expectedConfig").get<std::string>());
+      // Legacy compiler snapshots applied GPU defaults before Auto chose a backend.
+      for (auto& entity : expected.at("entities")) {
+        if (entity.contains("sensor") && entity.at("sensor").value("backend", "") == "auto") {
+          auto& sensor = entity.at("sensor");
+          sensor.erase("min_range");
+          if (sensor.at("publish_beams") == true) sensor.erase("point_cover_spacing");
+        }
+      }
       const auto actual = config_for(input);
       if (expected != actual) {
         std::cerr << name << "\nexpected " << expected.dump(2) << "\nactual " << actual.dump(2) << '\n';
@@ -69,10 +75,20 @@ int main(int argc, char **argv) {
     for (const auto mode : {"raycast", "penetrating"}) {
       auto authored = original;
       authored["robots"][0]["binding"]["simulationSensors"]["simpleLidar"] =
-          {{"enabled", true}, {"scanFrame", frame}, {"mode", mode}, {"preset", "heading_cone_crop"}, {"publishBeams", true}};
+          {{"enabled", true}, {"scanFrame", frame}, {"mode", mode}, {"preset", "bridge_equivalent"}, {"publishBeams", true}};
       const auto sensor = config_for(authored).at("entities").at(0).at("sensor");
       assert(sensor.at("scan_frame") == frame && sensor.at("mode") == mode && sensor.at("publish_beams") == true);
     }
+  }
+  for (const char* preset : {"heading_cone_crop", "heading_halfspace_crop"}) {
+    auto authored = original;
+    auto& sensor = authored["robots"][0]["binding"]["simulationSensors"]["simpleLidar"];
+    sensor = {{"enabled", true}, {"scanFrame", "world_aligned"}, {"preset", preset}};
+    bool refused = false;
+    try { (void)config_for(authored); } catch (const std::invalid_argument&) { refused = true; }
+    assert(refused);
+    sensor["scanFrame"] = "body_attached";
+    assert(config_for(authored).at("entities").at(0).at("sensor").at("heading_crop") == true);
   }
   // Target visibility survives lowering even when that target has no sensor.
   for (const bool visible : {false, true}) {

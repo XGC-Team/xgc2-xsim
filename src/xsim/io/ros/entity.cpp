@@ -115,7 +115,8 @@ void RosEntity::bind() {
     cloud_message.is_dense = layout.is_dense;
     cloud_message.is_bigendian = layout.is_bigendian;
     if(e->sensor->publish_beams){
-      beams.bind(input->advertise<sensor_msgs::PointCloud2>("/"+e->config.name+"/simple_lidar/beams",1), cloud_metrics);
+      beams.bind(input->advertise<sensor_msgs::PointCloud2>("/"+e->config.name+(e->sensor->body_config.mode == xgc2_math::scene::SensorConfig::kPenetrating
+          ? "/simple_lidar/penetrating_beams" : "/simple_lidar/beams"),1), cloud_metrics);
       beam_message = beamCloudLayout();
       beam_message.header.frame_id = e->sensor->frame;
     }

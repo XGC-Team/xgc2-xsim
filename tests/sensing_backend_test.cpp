@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
           Sample sample;std::vector<uint8_t> data;
           if(!Sensors::take(e->sensor,sample,data)) continue;
           if(sample.position.x() != (round==2?.05:0)) continue;
-          const size_t stride=e->sensor->gpu?16:12;assert(!data.empty() && data.size()%stride==0);
+          const size_t stride=e->sensor->with_bodies?16:12;assert(!data.empty() && data.size()%stride==0);
           size_t behind=0;for(size_t at=0;at<data.size();at+=stride){float x;std::memcpy(&x,data.data()+at,4);if(x>7)++behind;}
           assert((behind>0)==through);received[i]=true;--remaining;
         }

@@ -1,10 +1,16 @@
 --- a/local_sensing/include/opengl_sim.hpp
 +++ b/local_sensing/include/opengl_sim.hpp
-@@ -59,17 +59,33 @@
+@@ -59,17 +59,39 @@
      glViewport(0, 0, screen_width, screen_height);
  }
  
 +inline unsigned xgc2_glfw_context_users = 0;
++
++inline float* readDepthPixels(std::vector<float>& pixels, int x, int y, int image_width, int image_height) {
++    pixels.resize(size_t(image_width) * size_t(image_height));
++    glReadPixels(x, y, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT, pixels.data());
++    return pixels.data();
++}
 +
  class opengl_pointcloud_render
  {
@@ -36,7 +42,7 @@
      private:
      int UI_WIDTH;
      int width = 350;
-@@ -83,8 +99,14 @@
+@@ -83,8 +105,14 @@
      float u0 = width*0.5;
      float v0 = width*0.5;
      glm::mat4 projection, view;
@@ -53,7 +59,7 @@
      Shader ourShader;
  
      int use_avia_pattern = 0;
-@@ -103,7 +125,8 @@
+@@ -103,7 +131,8 @@
      int cube_numx,cube_numy,cube_numz;
  
      float downsample_res = 0.01;
@@ -63,7 +69,7 @@
      float cover_dis = 0.55 * 1.7321 * downsample_res;
      float polar_resolution_max = 1.0/fu*(cos(1)*cos(1))*180/M_PI;;
      float effect_range = cover_dis / sin(0.5 * polar_resolution_max * M_PI / 180.0);;
-@@ -157,6 +180,8 @@
+@@ -157,6 +186,8 @@
      void load_normal_file(std::string file_name, pcl::PointCloud<pcl::Normal>& normal_ptcloud);
      inline void glDrawColouredCube_atrandompos(Eigen::Vector3f pos, double length);
      void HSV2BGR(HSV &hsv, BGR &bgr);
@@ -72,7 +78,7 @@
      void init_pointcloud_data();
      inline void glDrawColouredCube_alpha(GLfloat axis_min, GLfloat axis_max, float alpha);
      template<typename T>
-@@ -182,7 +207,7 @@
+@@ -182,7 +213,7 @@
  
  };
  
@@ -81,7 +87,7 @@
                                      float near,float far,int sensing_rate,int use_avia_pattern, int use_os128_pattern, int use_minicf_pattern)
  {
      this->width = width;
-@@ -196,13 +221,14 @@
+@@ -196,13 +227,14 @@
      this->yaw_fov = yaw_fov_;
      this->vertical_fov = vertical_fov_;
      this->downsample_res = downsample_res;
@@ -98,7 +104,7 @@
      this->sensing_rate = sensing_rate;
      this->use_avia_pattern = use_avia_pattern;
      this->use_os128_pattern = use_os128_pattern;
-@@ -272,11 +298,19 @@
+@@ -272,11 +304,19 @@
  //     glViewport(0, 0, screen_width, screen_height);
  // }
  
@@ -120,7 +126,7 @@
      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-@@ -293,8 +327,9 @@
+@@ -293,8 +333,9 @@
      if (window == NULL)
      {
          std::cout << "Failed to create GLFW window" << std::endl;
@@ -132,7 +138,7 @@
      }
      glfwMakeContextCurrent(window);
      // glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
-@@ -309,9 +344,11 @@
+@@ -309,9 +350,11 @@
      if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
      {
          std::cout << "Failed to initialize GLAD" << std::endl;
@@ -145,7 +151,7 @@
      // configure global opengl state
      // -----------------------------
      glEnable(GL_DEPTH_TEST);
-@@ -337,6 +374,15 @@
+@@ -337,6 +380,15 @@
  
      std::cout << "shader path = " << vertex_path << std::endl;;
  
@@ -161,7 +167,7 @@
      // std::cout << "You Pushed a button, now open file: " << a_string.Get() << endl;
      load_pcd_file( map_filename ,cloud_color_mesh);
  
-@@ -420,6 +466,19 @@
+@@ -420,6 +472,19 @@
          }    
      }
  
@@ -181,7 +187,7 @@
      init_pointcloud_data();
      // preprocess(cloud_color_mesh,all_normals);
      cout << "Load data finish " << endl;
-@@ -450,11 +509,19 @@
+@@ -450,11 +515,19 @@
  }
  
  opengl_pointcloud_render::~opengl_pointcloud_render(){
@@ -206,7 +212,7 @@
  }
  
  void opengl_pointcloud_render::render_pointcloud(pcl::PointCloud<PointType>::Ptr output_pointcloud, Eigen::Vector3f camera_pos, \
-@@ -527,8 +594,8 @@
+@@ -527,8 +600,8 @@
          }else if(use_os128_pattern == 1)
          {
              pattern_matrix.setConstant(0);
@@ -217,7 +223,7 @@
              for (int i = 0; i < 128; i++)
              {
              int y = bottom_pattern + i * step + round(0.5 * height);
-@@ -560,8 +627,8 @@
+@@ -560,8 +633,8 @@
  
              for (double t_i = t_start; t_i < t_start + t_duration; t_i = t_i + point_duration)
              {
@@ -228,7 +234,7 @@
  
              // ROS_INFO("X = %d, Y = %d",x,y);
              if (x > (width - 1))
-@@ -586,89 +653,32 @@
+@@ -586,89 +659,32 @@
              }
          }
  
@@ -340,7 +346,7 @@
          system_clock::time_point t0 = system_clock::now();
  
          //FoV checker
-@@ -727,8 +737,10 @@
+@@ -727,8 +743,10 @@
          // glDrawElements(GL_POINTS, g_eigen_pt_vec.size()/2, GL_UNSIGNED_INT, 0);
          glDrawElements(GL_POINTS, points_index_infov.size(), GL_UNSIGNED_INT, 0);
  
@@ -353,7 +359,7 @@
  
          // system_clock::time_point t3 = system_clock::now();
          // auto dur2 = t3 - t1;
-@@ -795,7 +807,8 @@
+@@ -795,16 +813,17 @@
          temp_point(2) = dyn_clouds.points[i].z;
  
          // fov check
@@ -363,7 +369,8 @@
  
          // project to depth image and interline
          float depth = temp_point_cam.norm();
-@@ -803,8 +816,8 @@
+-        if(depth > far || depth < near)
++        if(depth <= 0.0f || depth > far || depth < near)
              continue;
  
          Eigen::Vector3f temp_point_cam_norm = temp_point_cam.normalized();
@@ -374,13 +381,13 @@
          if(cen_theta_index < 0 || cen_theta_index >= width || cen_fi_index < 0 || cen_fi_index >= height)
              continue;
  
-@@ -816,17 +829,18 @@
+@@ -816,17 +835,18 @@
              if(depth_image.at<float>(cen_fi_index,cen_theta_index) > depth)
                  depth_image.at<float>(cen_fi_index,cen_theta_index) = depth;
          }else{
 -            int half_cover_angle = ceil(
 -                (asin(cover_dis / depth) / (M_PI * polar_res / 180.0)));
-+            const float cover_angle = asin(cover_dis / depth) * 180.0 / M_PI;
++            const float cover_angle = asin(std::min(1.0f, cover_dis / depth)) * 180.0 / M_PI;
 +            const int horizontal_cover = ceil(cover_angle / horizontal_step);
 +            const int vertical_cover = ceil(cover_angle / vertical_step);
  
@@ -399,7 +406,7 @@
  
              for (int theta_index_o = theta_start;
                  theta_index_o <= theta_end; theta_index_o++)
-@@ -1115,7 +1129,7 @@
+@@ -1115,7 +1135,7 @@
  
      // depth_interline_on_depthimage(depth_image);
  
@@ -408,7 +415,7 @@
  
      //trans linear project depth image to point cloud 
      // for (int v = 0; v < height; v++)
-@@ -1180,12 +1194,13 @@
+@@ -1180,12 +1200,13 @@
  
      //trans polar depth image to point clouds 
      // float polar_resolution = 0.2/180.0*3.14159265358;
@@ -424,7 +431,7 @@
              if(pattern_matrix(u,(height-1-v))>0)
              {
              float depth = depth_image.at<float>(v, u);
-@@ -1206,9 +1221,9 @@
+@@ -1206,9 +1227,9 @@
                  // temp_point(1) = -depth * sin(vertical_fov/2/180.0*3.14159265358*(v - v0)/(0.5*height));
                  // temp_point(2) = -depth * cos(vertical_fov/2/180.0*3.14159265358*(v - v0)/(0.5*height)) * cos(polar_res*(u-u0));
  
@@ -437,7 +444,7 @@
  
  
                  // if(v == v0 && u ==u0)
-@@ -1220,7 +1235,8 @@
+@@ -1220,7 +1241,8 @@
                  // temp_point_world = camera2world.transpose() * (temp_point - camera);//.transpose()
  
                  //interface with ros
@@ -447,7 +454,7 @@
                  // temp_point_world = temp_point;
  
                  // origin_cloud->points[v * width + u].x = temp_point_world(0);
-@@ -1239,38 +1255,8 @@
+@@ -1239,38 +1261,8 @@
  
                  //depth interline points vector construct
  
@@ -487,17 +494,20 @@
  
              }
              }
-@@ -1342,7 +1328,8 @@
+@@ -1342,11 +1334,7 @@
  
          int image_width = width;
          int image_height = height;
 -        GLfloat mypixels[ image_width * image_height ];//GLushort GLuint
-+        depth_pixels.resize(size_t(width)*height);
-+        float* mypixels = depth_pixels.data();
-         // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
-         // (int)(5*width*(1-0.8*0.5*640.0*480.0))
-         // glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
-@@ -1369,7 +1356,8 @@
+-        // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
+-        // (int)(5*width*(1-0.8*0.5*640.0*480.0))
+-        // glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
+-        glReadPixels( 0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, mypixels );
++        float* mypixels = readDepthPixels(depth_pixels, 0, 0, image_width, image_height);
+
+         system_clock::time_point t_afterreadpixels = system_clock::now();
+
+@@ -1369,7 +1357,8 @@
          // cv::waitKey(1);
  
          // only read red channel image and set as density reference, float
@@ -507,7 +517,7 @@
          glReadPixels(  0 , 0, image_width, image_height, GL_RED, GL_FLOAT, red_pixels );
          cv::Mat red_image_mat(image_height, image_width, CV_32FC1, red_pixels);
          cv::flip(red_image_mat, red_image_mat , 0 );
-@@ -1425,7 +1413,7 @@
+@@ -1425,7 +1414,7 @@
  
          // std::cout << image_mat << std::endl;
          // std::cout << image_mat.rows << " " <<  image_mat.cols << std::endl;
@@ -516,7 +526,7 @@
  
          //original 
          cv::flip(image_mat, image_aft_flip , 0 );
-@@ -1434,7 +1422,12 @@
+@@ -1434,7 +1423,12 @@
  
          // colormap_depth_img(image_mat);
          // cv::imshow("Depth", );//
@@ -530,17 +540,20 @@
          // cv::waitKey(1);
  
          // depth_interline_on_depthimage(image_aft_flip);
-@@ -1515,7 +1508,8 @@
+@@ -1515,11 +1509,7 @@
  {
          int image_width = 2*width;
          int image_height = 2*height;
 -        GLfloat mypixels[ image_width * image_height ];//GLushort GLuint
-+        depth_pixels.resize(size_t(width)*height);
-+        float* mypixels = depth_pixels.data();
-         // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
-         // (int)(5*width*(1-0.8*0.5*640.0*480.0))
-         glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
-@@ -1881,7 +1875,7 @@
+-        // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
+-        // (int)(5*width*(1-0.8*0.5*640.0*480.0))
+-        glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
+-        // glReadPixels( 0, 0, width, height, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, mypixels );
++        float* mypixels = readDepthPixels(depth_pixels, 2*width, height-30, image_width, image_height);
+
+         cv::Mat image_mat(image_height, image_width, CV_32F, mypixels);
+         cv::Mat image_aft_flip;
+@@ -1881,7 +1871,7 @@
      cout << "Number of points = " << g_eigen_pt_vec.size() / 20000.0 << "X 10000" << endl;
      cout << "Number of faces = " << g_eigen_tri_pt_vec.size() / 10000.0 << "X 10000" << endl;
  
@@ -689,7 +702,7 @@
 +    float depth = length(body);
 +    ourColor = aColor;
 +    coverage = vec2(1.0);
-+    if (depth > range.y || depth < range.x) {
++    if (depth <= 0.0 || depth > range.y || depth < range.x) {
 +        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 +        gl_PointSize = 1.0;
 +        return;
@@ -699,7 +712,7 @@
 +                       depth / range.y, 1.0);
 +    // GL point sprites are square in pixels, whereas the two angular steps
 +    // need not match. Rasterize the larger extent and clip the other axis.
-+    float cover_angle = degrees(asin(0.55 * 1.7321 * point_spacing / depth));
++    float cover_angle = degrees(asin(min(1.0, 0.55 * 1.7321 * point_spacing / depth)));
 +    vec2 extent = ceil(vec2(cover_angle) / angular_step);
 +    float half_size = max(extent.x, extent.y);
 +    gl_PointSize = 2.0 * half_size;

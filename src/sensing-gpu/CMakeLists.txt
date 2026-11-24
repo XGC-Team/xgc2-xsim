@@ -8,6 +8,9 @@ find_package(OpenCV REQUIRED)
 find_package(OpenGL REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(OpenMP REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FLANN_SDK REQUIRED IMPORTED_TARGET flann)
+pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(XGC2_MATH_INCLUDE "/usr/include" CACHE PATH "Installed xgc2-math headers (0.6.0 or later)")
 if(NOT EXISTS "${XGC2_MATH_INCLUDE}/xgc2_math/scene.hpp")
@@ -22,7 +25,7 @@ set(renderer_sources ${upstream}/glad.c ${upstream}/FOV_Checker/FOV_Checker.cpp)
 set(renderer_includes "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/local_sensing/include" "${upstream}"
   "${XGC2_MATH_INCLUDE}" "${XGC2_SENSING_GPU_GLM_INCLUDE}" ${PCL_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})
-set(renderer_libraries Eigen3::Eigen ${PCL_LIBRARIES} ${OpenCV_LIBS}
+set(renderer_libraries PkgConfig::FLANN_SDK PkgConfig::LZ4 Eigen3::Eigen ${PCL_LIBRARIES} ${OpenCV_LIBS}
   ${OPENGL_LIBRARIES} glfw OpenMP::OpenMP_CXX ${CMAKE_DL_LIBS})
 add_library(xgc2-sensing-gpu SHARED module.cpp ${renderer_sources})
 target_compile_features(xgc2-sensing-gpu PRIVATE cxx_std_17)

@@ -56,9 +56,9 @@ def describe(x):
 
 from frozen_session import robot, session, scene_file
 
-def config(root):
+def config(root, mode="raycast"):
     return session([robot('late-ugv', 'late_robot', 'scout_mini', [0, 0, 0],
-                          sensor={'enabled': True, 'acceleration': 'cpu', 'hRes': 16, 'vRes': 4})],
+                          sensor={'enabled': True, 'acceleration': 'auto', 'publishBeams': True, 'mode': mode, 'hRes': 16, 'vRes': 4})],
                    scene_file=scene_file(root, [([4, 0, 0], [1, 4, 2])]), reference=True)
 
 
@@ -113,7 +113,8 @@ def stalled_master(binary, root):
 
 
 def late_master(binary, root, port, long_test):
-    x = Xsim(binary, root / "xsim", config(root), ros=True, paused=True)
+    mode = "raycast" if long_test else "penetrating"
+    x = Xsim(binary, root / "xsim", config(root, mode), ros=True, paused=True)
     masters, logs = [], []
     paused_master_pid = None
 
@@ -197,7 +198,11 @@ def late_master(binary, root, port, long_test):
         from rosgraph_msgs.msg import Clock
 
         rospy.init_node("xsim_start_order_test", disable_signals=True)
-        received = {"reference": [], "pose": [], "cloud": [], "clock": []}
+        suffix = "beams" if long_test else "penetrating_beams"
+        other = "penetrating_beams" if long_test else "beams"
+        topics = dict(rospy.get_published_topics("/late_robot/simple_lidar"))
+        assert "/late_robot/simple_lidar/" + other not in topics, topics
+        received = {"reference": [], "pose": [], "cloud": [], "beams": [], "clock": []}
         lock = threading.Lock()
 
         def record(name):
@@ -210,7 +215,8 @@ def late_master(binary, root, port, long_test):
         subscriptions = [rospy.Subscriber(topic, message_type, record(name), queue_size=1)
                          for name, topic, message_type in
                          [("reference", "/xgc/scene/reference_cloud", PointCloud2), ("pose", "/late_robot/pose", PoseStamped),
-                          ("cloud", "/late_robot/simple_lidar/points", PointCloud2), ("clock", "/clock", Clock)]]
+                          ("cloud", "/late_robot/simple_lidar/points", PointCloud2),
+                          ("beams", "/late_robot/simple_lidar/" + suffix, PointCloud2), ("clock", "/clock", Clock)]]
         driver = rospy.Publisher("/late_robot/cmd_vel", Twist, queue_size=1)
         until(lambda: received["reference"], "one latched frozen-scene replay")
         until(lambda: driver.get_num_connections() == 1, "late command publisher")

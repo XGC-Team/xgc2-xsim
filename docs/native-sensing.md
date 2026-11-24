@@ -1,35 +1,38 @@
 # Native sensing boundary
 
-An Experiment robot selects `simulationSensors.simpleLidar.scanFrame` independently
-of `mode`, presets, and compute selection. Native sensor configuration and XSim
-status use `scan_frame`. The default `body_attached` rotates the scan axes with
-the body and sensor mount. `world_aligned` uses world axes at the sensor origin.
-In both frames a nonzero body-mounted translation follows the body. The ROS
-header and all point, origin, and direction coordinates stay in world axes.
- `raycast` observes the nearest
-surface; `penetrating` retains scene samples hidden behind other surfaces. A
-sensor's `cpu`, `gpu`, or `auto` backend does not select its observation model.
-Auto attempts the native GPU implementation and keeps the requested CPU sensor
-configuration when that implementation is unavailable. Explicit GPU errors are
-reported rather than represented as CPU execution.
+An Experiment slot selects `simulationSensors.simpleLidar.scanFrame` independently
+of `mode`. Native config and status use `scan_frame`. The default `body_attached`
+rotates the scan axes with the vehicle and sensor mount. `world_aligned` fixes
+those axes at the moving sensor origin. A translated mount follows the vehicle
+in both cases. The `heading_cone_crop` and `heading_halfspace_crop` presets
+require `body_attached`.
 
-A saved `sceneAsset.pointCloud` supplies the Scene adapter's reference cloud
-and point-only sensors. A raycast/depth sensor with `publishBeams: true`
-uses XSim's compiled obstacle geometry even when a saved cloud is present.
-A penetrating sensor publishes one hit per returned surface sample, in point-cloud
-order, including returns behind nearer surfaces. With a saved cloud, the scene
-adapter retains both penetrating outputs. A penetrating beam does not describe
-free space along its length. For a raycast sensor, both CPU and GPU include misses.
-The two world-frame outputs share the simulation scan stamp. The points topic
-contains the hit endpoints. Beams include every requested ray, with float32
-origin `x y z`, unit direction `dx dy dz`, `range`, `hit`, and int32
-`vehicle_id` at byte 32 (36 bytes per record). Misses carry the maximum
-range and `hit=0`. Static geometry and misses carry `vehicle_id=-1`.
-Saved XYZ alone provides no raycast geometry. With a saved cloud attached,
-beam requests require a compiled scene with raycastable parts or an explicitly
-declared empty geometry source. Core forwards the asset's obstacle input
-format in `sceneAsset.obstacleInputFormat`. Earlier frozen sessions without
-that field work when the compiled scene contains parts.
+Both frames support CPU and GPU points for `raycast` and `penetrating`.
+Publishing beams requires CPU. Auto selects CPU whenever beams are requested;
+explicit GPU with `publishBeams: true` is rejected during authoring and preparation.
+The default CPU minimum range is zero. A native XSim GPU point scan defaults to
+0.1 m. Saved XYZ sensors keep a zero minimum unless configured otherwise.
+The GPU raster uses a different angular grid and near/far clipping, so its internal
+ranges are used only for rendering and body composition.
+
+| ROS topic beneath the robot namespace | Measurement |
+|---|---|
+| `simple_lidar/points` | Returned XYZ points in world coordinates |
+| `simple_lidar/beams` | Ordered CPU raycast/depth grid, including clear misses and rejected returns |
+| `simple_lidar/penetrating_beams` | One hit per returned surface sample in cloud order, including occluded surfaces |
+
+A clear grid miss has `hit=0` and maximum range. A sub-minimum hit or rejected
+noisy measurement has `hit=0, range=0` and contributes no free space.
+Penetrating records describe endpoints only. Each record packs float32 world
+origin, direction, range and hit, followed by int32 vehicle ID (36 bytes).
+Directions computed in float64 can have errors around 1.7e-16. Float32 wire
+encoding can produce errors around 2.4e-8. These are representative magnitudes.
+The point and beam clouds from one scan share a timestamp.
+
+A saved XYZ asset supplies point-only observations and penetrating records through
+the Scene adapter. Complete grid beams use XSim's compiled obstacle geometry.
+With a saved cloud, grid beams require raycastable parts or an explicitly empty
+geometry source. Core forwards its format in `sceneAsset.obstacleInputFormat`.
 
 The CPU engine is the shared Math scene library. `libxgc2-sensing-gpu` owns the
 MARSIM renderer and GPU point filtering, and `libxgc2-sensing-dev` owns the C ABI

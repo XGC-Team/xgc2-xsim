@@ -70,7 +70,7 @@ Json sensor(const Json &authored, const std::string &ns, const std::string &defa
   require(acceleration.empty() || acceleration == "auto" || acceleration == "cpu" || acceleration == "gpu", "unsupported authored acceleration");
   const auto backend = acceleration.empty() ? default_backend : acceleration;
   const auto enabled = lidar.value("enabled", false);
-  (void)lidar.value("publishBeams", false);
+  const bool beams = lidar.value("publishBeams", false);
   (void)lidar.value("bodyReturns", false);
   for (const auto &bound : {std::pair<const char *, double>{"rateHz", 100}, {"rangeMeters", 200}, {"hFovDeg", 360}, {"vFovDeg", 180}})
     if (lidar.contains(bound.first)) {
@@ -90,6 +90,9 @@ Json sensor(const Json &authored, const std::string &ns, const std::string &defa
   require(preset.empty() || preset == "bridge_equivalent" || preset == "heading_cone_crop" || preset == "heading_halfspace_crop", "unsupported lidar preset");
   const auto frame = lidar.value("scanFrame", std::string("body_attached"));
   xgc2_math::scene::parseScanFrame(frame);
+  require(!(frame == "world_aligned" && (preset == "heading_cone_crop" || preset == "heading_halfspace_crop")),
+          "heading-crop lidar presets require body_attached scanFrame");
+  require(!(backend == "gpu" && beams), "GPU lidar does not support publishBeams; select cpu or auto");
   if (!enabled) return nullptr;
   std::string mode = "raycast";
   double rate = 10, range = 20, hfov = 360, vfov = 30, heading_cos = 0, slab = 0;
@@ -111,14 +114,14 @@ Json sensor(const Json &authored, const std::string &ns, const std::string &defa
       require(v >= 0 && v <= 4096, "lidar resolution exceeds authored bounds");
       if (v > 0) *pair.second = static_cast<int>(v);
     }
-  const bool beams = lidar.value("publishBeams", false);
   if (mode == "depth_frustum") mode = "depth";
   Json result{{"backend", backend}, {"mode", mode}, {"topic", ns + "/simple_lidar/points"}, {"frame", "world"},
     {"rate_hz", rate}, {"range", range}, {"h_fov_deg", hfov}, {"v_fov_deg", vfov}, {"h_res", hres}, {"v_res", vres},
     {"surface_spacing", 0.1}, {"keep_buried", buried}, {"heading_crop", crop}, {"heading_cos_min", heading_cos},
     {"vertical_slab_tan", slab}, {"publish_beams", beams}, {"world_bodies", false}};
   if (lidar.contains("scanFrame")) result["scan_frame"] = frame;
-  if (backend != "cpu") { result["min_range"] = 0.1; result["point_cover_spacing"] = 0.1; }
+  if (backend == "gpu") result["min_range"] = 0.1;
+  if (backend != "cpu" && !beams) result["point_cover_spacing"] = 0.1;
   return result;
 }
 } // namespace

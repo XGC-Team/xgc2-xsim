@@ -466,21 +466,32 @@ void frame_matrix(const std::string& backend, bool benchmark) {
       Bytes identity_cloud, identity_beams, paired_cloud;
       for (int variant = 0; variant < 3; ++variant) {
         auto robot = entity(id++, "scan_frame" + std::to_string(variant));
-        const bool publish = variant != 2;
+        const bool publish = backend != "gpu" && variant != 2;
         const auto q = variant == 0 ? Eigen::Quaterniond::Identity() : tilted;
         const Json config{{"mode", mode}, {"backend", backend}, {"scan_frame", frame}, {"publish_beams", publish},
                           {"h_res", 240}, {"v_res", 60}, {"range", 16}, {"min_range", .2},
                           {"h_fov_deg", 110}, {"v_fov_deg", 75}, {"surface_spacing", .1}};
         auto& sensor = robot->sensor;
+        if (backend == "auto" && variant == 2) continue;
+        if (backend == "gpu") {
+          auto invalid = config;
+          invalid["publish_beams"] = true;
+          bool refused = false;
+          try { (void)sensors.prepare(robot, invalid); } catch (const std::invalid_argument&) { refused = true; }
+          assert(refused);
+          if (variant == 2) continue;
+        }
         sensor = sensors.prepare(robot, config);
         auto status = sensors.status().back();
-        assert(status.at("scan_frame") == frame && status.at("mode") == mode && status.at("backend") == backend);
+        assert(status.at("scan_frame") == frame && status.at("mode") == mode && status.at("backend") == (backend == "auto" ? "cpu" : backend));
         Bytes cloud, beams;
         sensors.submit(state(robot, epoch, origin, q));
         receive(sensor, cloud, beams);
         assert(!cloud.empty() && sensor->computed_scans == 1);
         if (variant == 0) { identity_cloud = cloud; identity_beams = beams; continue; }
-        if (variant == 2) { assert(beams.empty() && cloud == paired_cloud); }
+        if (backend == "gpu") {
+          assert(beams.empty() && ((cloud == identity_cloud) == (frame == "world_aligned")));
+        } else if (variant == 2) { assert(beams.empty() && cloud == paired_cloud); }
         else {
           paired_cloud = cloud;
           if (frame == "world_aligned") assert(identity_cloud == cloud && identity_beams == beams);
@@ -488,7 +499,7 @@ void frame_matrix(const std::string& backend, bool benchmark) {
           const size_t nr = beams.size()/36;
           assert(nr == (mode == "raycast" ? 240u*60 : cloud.size()/12));
           const auto& c = sensor->body_config;
-          auto dirs = backend == "gpu" ? scene::gpuBodyBeamPattern(c) : scene::BeamPattern::make(c)->directions();
+          auto dirs = scene::BeamPattern::make(c)->directions();
           size_t hits = 0;
           for (size_t i = 0; i < nr; ++i) {
             const auto at = i*36;

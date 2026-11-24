@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
   for (double value : {0., -1., std::numeric_limits<double>::infinity(),
                        std::numeric_limits<double>::quiet_NaN()}) {
     auto p = valid; p.range_m = value; invalid.push_back(p);
-    p = valid; p.min_range_m = value; invalid.push_back(p);
+    if (value != 0.) { p = valid; p.min_range_m = value; invalid.push_back(p); }
     p = valid; p.point_cover_spacing_m = value; invalid.push_back(p);
     p = valid; p.publish_rate_hz = value; invalid.push_back(p);
     p = valid; p.h_fov_deg = value; invalid.push_back(p);

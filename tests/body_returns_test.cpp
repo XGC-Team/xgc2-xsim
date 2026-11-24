@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
       scanner->sensor = sensors.prepare(scanner, {{"backend", backend}, {"mode", mode}, {"rate_hz", 4},
           {"range", 20}, {"min_range", .2}, {"h_res", 360}, {"v_res", 32},
           {"h_fov_deg", 90}, {"v_fov_deg", 60}, {"surface_spacing", .1}, {"world_bodies", true},
-          {"scan_frame", aligned ? "world_aligned" : "body_attached"}, {"publish_beams", aligned && backend != "auto"}});
+          {"scan_frame", aligned ? "world_aligned" : "body_attached"}, {"publish_beams", aligned && backend == "cpu"}});
       if (backend != "cpu") require(scanner->sensor->gpu && !scanner->sensor->cpu, "real GPU path required");
       auto first = observe(sensors, world, scanner);
       require(hit(first, front->id) == visible, "front target bodyReturns flag ignored");
