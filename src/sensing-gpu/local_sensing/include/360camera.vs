@@ -6,6 +6,7 @@ out vec3 ourColor;
 flat out vec2 coverage;
 uniform vec2 range;
 uniform mat3 rot;
+uniform bool alignedAxes;
 uniform vec3 pos;
 uniform vec2 fov;
 uniform vec2 angular_step;
@@ -14,7 +15,8 @@ uniform float point_spacing;
 void main()
 {
     const float PI = 3.14159265358;
-    vec3 body = rot * (aPos - pos);
+    vec3 delta = aPos - pos;
+    vec3 body = alignedAxes ? delta : rot * delta;
     float depth = length(body);
     ourColor = aColor;
     coverage = vec2(1.0);

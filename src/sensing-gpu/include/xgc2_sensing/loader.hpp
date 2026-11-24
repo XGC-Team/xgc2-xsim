@@ -15,7 +15,7 @@ inline const xgc2_sensing_gpu_api& gpuLibrary() {
     auto entry = reinterpret_cast<decltype(&xgc2_sensing_gpu_entry)>(dlsym(handle,"xgc2_sensing_gpu_entry"));
     const auto* table = entry ? entry(XGC2_SENSING_GPU_ABI) : nullptr;
     if (!table || table->abi != XGC2_SENSING_GPU_ABI || table->size != sizeof(xgc2_sensing_gpu_api)
-        || !table->create || !table->scan || !table->destroy)
+        || !table->create || !table->scan || !table->destroy || !table->scan_observation)
       throw std::runtime_error("GPU sensing library ABI mismatch: " + path);
     return table;
   }();

@@ -16,15 +16,16 @@ public:
     static const char* code = R"GLSL(#version 330 core
 layout(location=0) in vec3 worldPoint;
 uniform mat3 worldToSensor;
+uniform bool alignedAxes;
 uniform vec3 origin;
 uniform vec4 bounds; // near, far, horizontal half-FOV, vertical half-FOV
 uniform vec3 crop; // enabled, forward cosine threshold, fixed world Z/range
 out vec4 selected;
 void main() {
   vec3 delta=worldPoint-origin;
-  vec3 local=worldToSensor*delta;
+  vec3 local=alignedAxes ? delta : worldToSensor*delta;
   float range=length(delta);
-  bool keep=range>=bounds.x && range<=bounds.y;
+  bool keep=range>0.0 && range>=bounds.x && range<=bounds.y;
   keep=keep && abs(atan(local.y,local.x))<=bounds.z;
   keep=keep && abs(atan(local.z,length(local.xy)))<=bounds.w;
   if(crop.x>0.0 && range>0.0) {
@@ -56,8 +57,12 @@ void main() {
   void scan(const Eigen::Vector3d& origin,const Eigen::Quaterniond& rotation,
             const xgc2_sensing_gpu_projection& p,const std::vector<int>& candidates,pcl::PointCloud<pcl::PointXYZI>& result) {
     glUseProgram(program_);glBindVertexArray(vao_);
-    const Eigen::Matrix3f transform=rotation.normalized().conjugate().toRotationMatrix().cast<float>();
-    glUniformMatrix3fv(glGetUniformLocation(program_,"worldToSensor"),1,GL_FALSE,transform.data());
+    const bool aligned = rotation.vec().isZero(0);
+    glUniform1i(glGetUniformLocation(program_, "alignedAxes"), aligned);
+    if (!aligned) {
+      const Eigen::Matrix3f transform=rotation.normalized().conjugate().toRotationMatrix().cast<float>();
+      glUniformMatrix3fv(glGetUniformLocation(program_,"worldToSensor"),1,GL_FALSE,transform.data());
+    }
     glUniform3f(glGetUniformLocation(program_,"origin"),origin.x(),origin.y(),origin.z());
     glUniform4f(glGetUniformLocation(program_,"bounds"),p.min_range_m,p.range_m,
                 p.h_fov_deg*M_PI/360.0,p.v_fov_deg*M_PI/360.0);

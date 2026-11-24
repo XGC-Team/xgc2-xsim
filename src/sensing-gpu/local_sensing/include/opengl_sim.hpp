@@ -75,6 +75,7 @@ class opengl_pointcloud_render
     void input_dyn_clouds(pcl::PointCloud<pcl::PointXYZI> input_cloud);
 
     void activate() const { if (window != nullptr) glfwMakeContextCurrent(window); }
+    float* ordered_ranges = nullptr; // Borrowed for a single ABI scan.
     void setOffscreen() { offscreen = true; }
     GLuint pointBuffer() const { return VBO; }
     void selectPoints(const std::vector<int>& indices) {
@@ -101,6 +102,9 @@ class opengl_pointcloud_render
     unsigned int VBO = 0, VAO = 0, EBO = 0;
     GLFWwindow* window = nullptr;
     bool offscreen = false;
+    bool aligned_axes = false;
+    std::vector<float> depth_pixels, red_channel;
+    cv::Mat flipped_depth;
     bool glfw_started = false;
     bool glad_initialized = false;
     Shader ourShader;
@@ -649,89 +653,32 @@ void opengl_pointcloud_render::render_pointcloud(pcl::PointCloud<PointType>::Ptr
             }
         }
 
-        //trans odom to matrix
-        Eigen::Matrix3f body2world_matrix = camera_q.toRotationMatrix();
-        body2world = body2world_matrix;
-        glm::vec3 cameraPos = glm::vec3(camera_pos(0), camera_pos(1), camera_pos(2));
         camera = camera_pos;
-
-        // std::cout << body2world_matrix << std::endl;
-
-        Eigen::Vector3f body_x, body_z;
-        body_x << 1, 0, 0;
-        body_z << 0, 0, 1;
-        body_x = body2world_matrix * body_x;
-        body_z = body2world_matrix * body_z;
-        glm::vec3 cameraFront    = glm::vec3(body_x(0), body_x(1), body_x(2));
-        glm::vec3 cameraUp    = glm::vec3(body_z(0), body_z(1), body_z(2));
-
-        // std::cout << cameraUp.x << ", " << cameraUp.y << ", " << cameraUp.z << std::endl;
-        // std::cout << cameraFront.x << ", " << cameraFront.y << ", " << cameraFront.z << std::endl;
-
-        // render
-        // ------
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); 
-
-        // activate shader
+        aligned_axes = camera_q.vec().isZero(0);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         ourShader.use();
-
-        // pass projection matrix to shader (note that in this case it could change every frame)
-        projection = glm::perspective((float)atan(((float)width)/(2*fv))*2, (float)width / (float)height, near, far);
-        ourShader.setMat4("projection", projection);
-
-        // camera/view transformation
-        // view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);//original linear project
-        view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);
-        ourShader.setMat4("view", view);
-
-        glm::vec2 sensing_range = glm::vec2(near,far);
-        ourShader.setVec2("range", sensing_range);
-
-        glm::vec2 fov = glm::vec2(yaw_fov,vertical_fov);
-        ourShader.setVec2("fov",fov);
-
+        ourShader.setBool("alignedAxes", aligned_axes);
+        ourShader.setVec2("range", glm::vec2(near, far));
+        ourShader.setVec2("fov", glm::vec2(yaw_fov, vertical_fov));
         ourShader.setVec2("angular_step", glm::vec2(horizontal_step, vertical_step));
         ourShader.setFloat("point_spacing", downsample_res);
-
-        glm::mat3 rotation_mat;
-        Eigen::Matrix3f world2body = body2world_matrix.transpose();//
-
-        for(int i = 0; i < 3;i++)
-        {
-            for(int j = 0;j < 3;j++)
-            {
-                rotation_mat[i][j] = world2body(j,i);
+        const glm::vec3 pos(camera.x(), camera.y(), camera.z());
+        ourShader.setVec3("pos", pos);
+        if (!aligned_axes) {
+            body2world = camera_q.toRotationMatrix();
+            const glm::vec3 forward(body2world(0,0), body2world(1,0), body2world(2,0));
+            const glm::vec3 up(body2world(0,2), body2world(1,2), body2world(2,2));
+            const auto camera_view = glm::lookAt(pos, pos + forward, up);
+            glm::mat3 world_to_body;
+            for (int col = 0; col < 3; ++col) {
+                for (int row = 0; row < 3; ++row) {
+                    world_to_body[col][row] = body2world(col,row);
+                    camera2world(row,col) = camera_view[row][col];
+                }
             }
+            ourShader.setMat3("rot", world_to_body);
         }
-        
-        // glm::mat3 rotation_mat = glm::make_mat3x3((body2world_matrix.transpose()));
-        ourShader.setMat3("rot",rotation_mat);
-
-        // glm::vec3 curpos = glm::vec3()
-        ourShader.setVec3("pos",cameraPos);
-
-        //translate matrix to eigen
-        Eigen::Matrix4f eigen_view = Eigen::Matrix4f::Identity();
-        for(int i = 0; i < 4; i++)
-        {
-            for(int j = 0; j < 4; j++)
-            {
-                eigen_view(i,j) = view[j][i];
-            }
-        }
-        Eigen::Matrix4f eigen_proj = Eigen::Matrix4f::Identity();
-        for(int i = 0; i < 4; i++)
-        {
-            for(int j = 0; j < 4; j++)
-            {
-                eigen_proj(i,j) = projection[i][j];
-            }
-        }
-        camera2world = eigen_view.block<3,3>(0,0).transpose();
-        // std::cout << eigen_view << std::endl;
-        // std::cout << eigen_proj << std::endl;
-
         system_clock::time_point t0 = system_clock::now();
 
         //FoV checker
@@ -860,7 +807,8 @@ void opengl_pointcloud_render::render_dynclouds_on_depthimage(cv::Mat& depth_ima
         temp_point(2) = dyn_clouds.points[i].z;
 
         // fov check
-        Eigen::Vector3f temp_point_cam = body2world.transpose() * (temp_point - camera);
+        Eigen::Vector3f temp_point_cam = temp_point - camera;
+        if (!aligned_axes) temp_point_cam = (body2world.transpose() * temp_point_cam).eval();
 
         // project to depth image and interline
         float depth = temp_point_cam.norm();
@@ -1181,7 +1129,7 @@ void opengl_pointcloud_render::depth_to_pointcloud(cv::Mat& depth_image, pcl::Po
 
     // depth_interline_on_depthimage(depth_image);
 
-    cv::Mat pattern_image = cv::Mat::zeros(height, width, CV_32F);
+
 
     //trans linear project depth image to point cloud 
     // for (int v = 0; v < height; v++)
@@ -1252,7 +1200,7 @@ void opengl_pointcloud_render::depth_to_pointcloud(cv::Mat& depth_image, pcl::Po
     {
         for (int u = 0; u < width; u++)
         {
-            pattern_image.at<float>(v,u) = 30;
+            if (ordered_ranges) ordered_ranges[size_t(v)*width+u] = 0;
             if(pattern_matrix(u,(height-1-v))>0)
             {
             float depth = depth_image.at<float>(v, u);
@@ -1287,7 +1235,8 @@ void opengl_pointcloud_render::depth_to_pointcloud(cv::Mat& depth_image, pcl::Po
                 // temp_point_world = camera2world.transpose() * (temp_point - camera);//.transpose()
 
                 //interface with ros
-                temp_point_world = camera2world * (temp_point) + camera;
+                if (aligned_axes) temp_point_world = camera + Eigen::Vector3f(-temp_point.z(), -temp_point.x(), temp_point.y());
+                else temp_point_world = camera2world * temp_point + camera;
                 // temp_point_world = temp_point;
 
                 // origin_cloud->points[v * width + u].x = temp_point_world(0);
@@ -1306,38 +1255,8 @@ void opengl_pointcloud_render::depth_to_pointcloud(cv::Mat& depth_image, pcl::Po
 
                 //depth interline points vector construct
 
-                pattern_image.at<float>(v,u) = depth;
+                if (ordered_ranges) ordered_ranges[size_t(v)*width+u] = depth;
                 
-            }else if(depth >= (far-0.1)){
-                Eigen::Vector3f temp_point, temp_point_world;
-                // temp_point(0) = (u - u0) * depth / fu;
-                // temp_point(1) = -(v - v0) * depth / fv;
-                // temp_point(2) = -depth;
-                temp_point(0) = depth * cos(vertical_rad*(v - v0)) * sin(horizontal_rad*(u-u0));
-                temp_point(1) = -depth * sin(vertical_rad*(v - v0));
-                temp_point(2) = -depth * cos(vertical_rad*(v - v0)) * cos(horizontal_rad*(u-u0));
-
-                //using R and T from opengl
-                // temp_point_world = camera2world.transpose() * (temp_point - camera);//.transpose()
-
-                //get normal vector
-                temp_point.normalize();
-                temp_point = 2*far*temp_point;
-
-                //interface with ros
-                temp_point_world = camera2world * (temp_point) + camera;
-
-                // if do not want to show the points over sensing range, comment the following code
-                // origin_cloud->points[v * width + u].x = temp_point_world(0);
-                // origin_cloud->points[v * width + u].y = temp_point_world(1);
-                // origin_cloud->points[v * width + u].z = temp_point_world(2);
-                // origin_cloud->points[v * width + u].intensity = density_matrix(v,u);
-                // depth_ptcloud_vec[v * width + u] = temp_point_world;
-
-                // origin_cloud->points[v * width + u].x = 0;
-                // origin_cloud->points[v * width + u].y = 0;
-                // origin_cloud->points[v * width + u].z = 0;
-                // depth_ptcloud_vec[v * width + u] = Eigen::Vector3f(0,0,0);
 
             }
             }
@@ -1409,7 +1328,8 @@ void opengl_pointcloud_render::read_depth( int depth_buffer_precision , std::vec
 
         int image_width = width;
         int image_height = height;
-        GLfloat mypixels[ image_width * image_height ];//GLushort GLuint
+        depth_pixels.resize(size_t(width)*height);
+        float* mypixels = depth_pixels.data();
         // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
         // (int)(5*width*(1-0.8*0.5*640.0*480.0))
         // glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
@@ -1436,7 +1356,8 @@ void opengl_pointcloud_render::read_depth( int depth_buffer_precision , std::vec
         // cv::waitKey(1);
 
         // only read red channel image and set as density reference, float
-        GLfloat red_pixels[ image_width * image_height ];
+        red_channel.resize(size_t(width)*height);
+        float* red_pixels = red_channel.data();
         glReadPixels(  0 , 0, image_width, image_height, GL_RED, GL_FLOAT, red_pixels );
         cv::Mat red_image_mat(image_height, image_width, CV_32FC1, red_pixels);
         cv::flip(red_image_mat, red_image_mat , 0 );
@@ -1492,7 +1413,7 @@ void opengl_pointcloud_render::read_depth( int depth_buffer_precision , std::vec
 
         // std::cout << image_mat << std::endl;
         // std::cout << image_mat.rows << " " <<  image_mat.cols << std::endl;
-        cv::Mat image_aft_flip;
+        cv::Mat& image_aft_flip = flipped_depth;
 
         //original 
         cv::flip(image_mat, image_aft_flip , 0 );
@@ -1501,7 +1422,12 @@ void opengl_pointcloud_render::read_depth( int depth_buffer_precision , std::vec
 
         // colormap_depth_img(image_mat);
         // cv::imshow("Depth", );//
-        colormap_depth_img(image_aft_flip);
+        // Convert the native depth buffer in place; the display-only color map
+        // has no consumer on the sensing path.
+        for (int row = 0; row < height; ++row) {
+            float* values = image_aft_flip.ptr<float>(row);
+            for (int col = 0; col < width; ++col) values[col] = 2*(values[col]-0.5)*far;
+        }
         // cv::waitKey(1);
 
         // depth_interline_on_depthimage(image_aft_flip);
@@ -1582,7 +1508,8 @@ void opengl_pointcloud_render::read_depth2pointcloud( int depth_buffer_precision
 {
         int image_width = 2*width;
         int image_height = 2*height;
-        GLfloat mypixels[ image_width * image_height ];//GLushort GLuint
+        depth_pixels.resize(size_t(width)*height);
+        float* mypixels = depth_pixels.data();
         // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
         // (int)(5*width*(1-0.8*0.5*640.0*480.0))
         glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );

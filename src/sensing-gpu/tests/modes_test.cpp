@@ -30,6 +30,37 @@ int main(){
       if(api->scan(renderer,position,orientation,1+repeat*.1,&config,grow,&bytes,error,sizeof(error))){std::cerr<<error;return 2;}
       worst=std::max(worst,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
     }
+    // Exercise the native ABI with an actual compound rotation. World alignment
+    // must ignore it at the module boundary, including the optional depth grid.
+    const auto q = Eigen::AngleAxisd(.51,Eigen::Vector3d::UnitZ()) *
+        Eigen::AngleAxisd(-.32,Eigen::Vector3d::UnitY()) * Eigen::AngleAxisd(.27,Eigen::Vector3d::UnitX());
+    const double tilt[] = {q.w(),q.x(),q.y(),q.z()};
+    std::vector<float> ranges(mode ? 0 : size_t(config.h_res)*config.v_res);
+    std::vector<unsigned char> aligned;
+    assert(api->scan_observation(renderer,position,tilt,1,&config,XGC2_SENSING_WORLD_ALIGNED,grow,&aligned,
+                                 ranges.empty() ? nullptr : ranges.data(),ranges.size(),error,sizeof(error)) == 0);
+    assert(aligned == bytes);
+    if (mode && !grid) {
+      std::vector<unsigned char> rotated;
+      assert(api->scan_observation(renderer,position,tilt,1,&config,XGC2_SENSING_BODY_ATTACHED,grow,&rotated,
+                                   nullptr,0,error,sizeof(error)) == 0);
+      std::vector<std::array<float,3>> expected, actual;
+      const auto within = FieldOfView(config.h_fov_deg, config.v_fov_deg);
+      for (size_t i=0; i<map.size(); i+=3) {
+        const Eigen::Vector3d point(map[i],map[i+1],map[i+2]);
+        if (point.norm() >= config.min_range_m && point.norm() <= config.range_m && within.contains(q.conjugate()*point))
+          expected.push_back({map[i],map[i+1],map[i+2]});
+      }
+      for (size_t i=0; i<rotated.size(); i+=16) {
+        std::array<float,3> point;
+        std::memcpy(point.data(),rotated.data()+i,12);
+        actual.push_back(point);
+      }
+      std::sort(expected.begin(),expected.end());
+      std::sort(actual.begin(),actual.end());
+      assert(!expected.empty() && actual == expected);
+    }
+    if (!mode) assert(size_t(std::count_if(ranges.begin(),ranges.end(),[](float r){return r>0;}))*16 == bytes.size());
     double highest=-1,lowest=1;
     counts[mode]=bytes.size()/16;for(size_t i=0;i<bytes.size();i+=16){
       float p[4];std::memcpy(p,bytes.data()+i,16);if(p[0]>7)++behind;

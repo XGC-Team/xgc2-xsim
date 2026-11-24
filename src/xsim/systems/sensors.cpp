@@ -44,6 +44,75 @@ bool same_observation(const Sample &a, const Sample &b) {
       (!a.body_observation || (a.geometry_revision &&
                               a.geometry_revision == b.geometry_revision));
 }
+// The raster supplies ordered distances at readback. Reprojecting rounded XYZ
+// endpoints cannot recover a pixel at a pole or at a large world offset.
+void scan_gpu(Sensor& s, const Sample& sample, const xgc2_sensing_gpu_api& api, std::vector<uint8_t>& data) {
+  using namespace xgc2_math::scene;
+  const auto& c = s.body_config;
+  const bool raster = c.mode == SensorConfig::kRaycast && (s.publish_beams || !s.others.empty());
+  auto grow = [](void* context, size_t bytes) -> void* {
+    auto& records = *static_cast<std::vector<uint8_t>*>(context);
+    try { records.resize(bytes); return records.data(); } catch (...) { return nullptr; }
+  };
+  const auto& q = sample.orientation;
+  const double orientation[] = {q.w(), q.x(), q.y(), q.z()};
+  const auto stamp = double(sample.stamp) * 1e-9;
+  auto& raw = s.gpu_records;
+  char error[512] = {};
+  if (raster) {
+    if (s.gpu_pattern.empty()) s.gpu_pattern = gpuBodyBeamPattern(c);
+    s.gpu_ranges.resize(s.gpu_pattern.size());
+  }
+  const auto frame = c.scan_frame == ScanFrame::WorldAligned ? XGC2_SENSING_WORLD_ALIGNED : XGC2_SENSING_BODY_ATTACHED;
+  const int result = api.scan_observation(s.gpu_scene->renderer, sample.position.data(), orientation, stamp,
+      &s.gpu_config, frame, grow, &raw, raster ? s.gpu_ranges.data() : nullptr, raster ? s.gpu_ranges.size() : 0,
+      error, sizeof error);
+  if (result) throw std::runtime_error(std::string("GPU module scan failed: ") + error + "; no CPU fallback");
+  if (raw.size() % 16) throw std::runtime_error("invalid GPU point stride");
+  const auto count = raw.size() / 16;
+  const auto point = [&](size_t i) -> Eigen::Vector3d {
+    float xyz[3];
+    std::memcpy(xyz, raw.data() + i*16, sizeof xyz);
+    return {xyz[0], xyz[1], xyz[2]};
+  };
+  auto& beams = s.beams;
+  beams.clear();
+  beams.origin = sample.position;
+  xgc2_math::scene::detail::PackedCloudSink cloud(&data, s.with_bodies);
+  if (raster) {
+    beams.reserve(s.gpu_pattern.size());
+    withScanAxes(c.scan_frame, q, [&](const auto& axes) {
+      for (size_t i = 0; i < s.gpu_pattern.size(); ++i) {
+        const double r = s.gpu_ranges[i];
+        beams.append(axes.toWorld(s.gpu_pattern[i]), r > 0 ? r : c.range, r > 0, -1);
+      }
+    });
+    mergeBodyRays(c, s.others, &beams);
+    cloud.reserve(s.others.empty() ? count : beams.size());
+    size_t hit = 0;
+    for (size_t i = 0; i < beams.size(); ++i) {
+      if (s.gpu_ranges[i] > 0 && hit >= count) throw std::runtime_error("GPU point/range count mismatch");
+      if (beams.hit[i])
+        cloud.push(beams.vehicle_id[i] < 0 ? point(hit) : beams.point(i), beams.vehicle_id[i]);
+      hit += s.gpu_ranges[i] > 0;
+    }
+    if (hit != count) throw std::runtime_error("GPU point/range count mismatch");
+  } else {
+    struct Returns {
+      xgc2_math::scene::detail::PackedCloudSink& cloud;
+      BeamScan* beams;
+      void push(const Eigen::Vector3d& p, int id) {
+        cloud.push(p, id);
+        if (beams) beams->push(p, id);
+      }
+    } returns{cloud, s.publish_beams ? &beams : nullptr};
+    cloud.reserve(count);
+    if (s.publish_beams) beams.reserve(count);
+    for (size_t i = 0; i < count; ++i) returns.push(point(i), -1);
+    if (!s.others.empty()) sampleBodyReturns(c, sample.position, q, s.others, returns);
+  }
+  cloud.finish();
+}
 } // namespace
 void Sensors::Ready::reserve(size_t needed) {
   if (slots.size() >= needed) return;
@@ -372,6 +441,7 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
     s->translation = v3(j.at("translation"));
   if (!s->translation.allFinite())
     throw std::invalid_argument("invalid sensor translation");
+  s->offset_origin = !s->translation.isZero(0);
   if (j.contains("rotation"))
     s->rotation = quat(j.at("rotation"));
   const auto backend = j.value("backend", std::string("cpu"));
@@ -386,9 +456,10 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
   }
   const bool requested_bodies = j.value("world_bodies",false);
   s->with_bodies=requested_bodies;s->publish_beams=j.value("publish_beams",false);
+  // Preserve the historical Auto backend for existing complete-ray experiments.
   if (s->publish_beams && automatic) s->gpu = false;
-  if (s->gpu && s->publish_beams) throw std::invalid_argument("GPU point observations do not publish rays");
   xgc2_math::scene::SensorConfig c;
+  c.scan_frame = xgc2_math::scene::parseScanFrame(j.value("scan_frame", std::string("body_attached")));
   c.range = j.value("range", 20.0);
   c.min_range = j.value("min_range", 0.0);
   c.h_res = j.value("h_res", 360);
@@ -427,7 +498,6 @@ std::shared_ptr<Sensor> Sensors::prepare(const std::shared_ptr<Entity> &e, const
     c.cx = j.value("cx", 0.0);
     c.cy = j.value("cy", 0.0);
   } else throw std::invalid_argument("unknown sensor model");
-  if(s->publish_beams && c.mode==xgc2_math::scene::SensorConfig::kPenetrating)throw std::invalid_argument("penetrating model has no beams");
   s->body_config = c;
   auto prepare_cpu = [&] {
     s->with_bodies = requested_bodies;
@@ -689,8 +759,10 @@ void Sensors::submit_sample(const State &v, const std::shared_ptr<const Frame> &
   s->pending = {};
   s->pending.key = v.key;
   s->pending.stamp = v.stamp;
-  s->pending.position = v.position + v.orientation * s->translation;
-  s->pending.orientation = v.orientation * s->rotation;
+  s->pending.position = v.position;
+  if (s->offset_origin) s->pending.position += v.orientation * s->translation;
+  if (s->body_config.scan_frame == xgc2_math::scene::ScanFrame::BodyAttached)
+    s->pending.orientation = v.orientation * s->rotation;
   s->pending.submitted = Clock::now();
   if (dynamic_scene_) {
     s->pending.scene = std::move(active_scene);
@@ -893,67 +965,15 @@ void Sensors::work(bool gpu) {
           }
           if (!gpu) {
             if (sample.scene) s.cpu->setScene(sample.scene);
-            if(!s.publish_beams)s.cpu->scanInto(sample.position,sample.orientation,s.others,s.with_bodies,&data);
-            else {
-              s.cpu->scanBeamsInto(sample.position,sample.orientation,s.others,&s.beams);
-              const auto& scan=s.beams;
-              const size_t point_stride=s.with_bodies?16:12,beam_stride=36;
-              data.clear();beam_data.resize(scan.size()*beam_stride);size_t at=0;
-              float origin[3];for(int k=0;k<3;++k)origin[k]=scan.origin[k];
-              for(size_t i=0;i<scan.size();++i) {
-                float record[8];for(int k=0;k<3;++k){record[k]=origin[k];record[3+k]=scan.direction[i][k];}record[6]=scan.range[i];record[7]=scan.hit[i]?1.f:0.f;
-                std::memcpy(beam_data.data()+at,record,32);
-                std::memcpy(beam_data.data()+at+32,&scan.vehicle_id[i],4);
-                at+=beam_stride;
-                if(scan.hit[i]){const auto p=scan.point(i);float xyz[3]={float(p.x()),float(p.y()),float(p.z())};const auto old=data.size();data.resize(old+point_stride);std::memcpy(data.data()+old,xyz,12);if(s.with_bodies)std::memcpy(data.data()+old+12,&scan.vehicle_id[i],4);}
-              }
-            }
+            if (s.publish_beams)
+              s.cpu->scanBeamsInto(sample.position, sample.orientation, s.others, &s.beams, s.with_bodies, &data);
+            else
+              s.cpu->scanInto(sample.position, sample.orientation, s.others, s.with_bodies, &data);
           }
           else {
-            const double position[3] = {sample.position.x(), sample.position.y(), sample.position.z()};
-            const double orientation[4] = {sample.orientation.w(), sample.orientation.x(),
-                                           sample.orientation.y(), sample.orientation.z()};
-            const auto grow = [](void *context, size_t bytes) -> void * {
-              auto &output = *static_cast<std::vector<uint8_t> *>(context);
-              try { output.resize(bytes); return output.data(); }
-              catch (...) { return nullptr; }
-            };
-            char error[512] = {};
-            if (gpu_api_->scan(s.gpu_scene->renderer, position, orientation,
-                  double(sample.stamp) * 1e-9, &s.gpu_config, grow, &data, error, sizeof(error)) != 0)
-              throw std::runtime_error(std::string("GPU module scan failed: ") + error + "; no CPU fallback");
-            if (data.size() % 16)
-              throw std::runtime_error("GPU module payload is not XYZ/intensity records; no CPU fallback");
-            if (!s.others.empty()) {
-              s.gpu_static_points.clear();
-              s.gpu_static_points.reserve(data.size() / 16);
-              for (size_t at = 0; at < data.size(); at += 16) {
-                float xyz[3]; std::memcpy(xyz, data.data() + at, 12);
-                s.gpu_static_points.push_back({{xyz[0], xyz[1], xyz[2]}, -1});
-              }
-              xgc2_math::scene::mergeGpuBodyCloud(s.body_config, sample.position, sample.orientation,
-                  s.others, s.gpu_static_points, &s.gpu_body_points, &s.body_scratch);
-              data.resize(s.gpu_body_points.size() * 16);
-              for (size_t i = 0; i < s.gpu_body_points.size(); ++i) {
-                const auto& point = s.gpu_body_points[i];
-                const float xyz[4] = {float(point.point.x()), float(point.point.y()), float(point.point.z()), 0};
-                std::memcpy(data.data() + i * 16, xyz, 16);
-                if (s.with_bodies) {
-                  const int32_t id = point.vehicle_id;
-                  std::memcpy(data.data() + i * 16 + 12, &id, 4);
-                }
-              }
-            } else if (s.with_bodies) {
-              const int32_t id = -1;
-              for (size_t at = 12; at < data.size(); at += 16) std::memcpy(data.data() + at, &id, 4);
-            }
-            if (!s.with_bodies) {
-              const size_t points = data.size() / 16;
-              for (size_t i = 0; i < points; ++i)
-                std::memmove(data.data() + i * 12, data.data() + i * 16, 12);
-              data.resize(points * 12);
-            }
+            scan_gpu(s, sample, *gpu_api_, data);
           }
+          if (s.publish_beams) s.beams.packInto(beam_data);
           if (s.cacheable) {
             s.cached_sample = sample;
             s.cached_sample.bodies.reset();
@@ -1161,6 +1181,9 @@ Json Sensors::status() const {
                    {"max_latency_ns", s->max_latency_ns.load()},
                    {"errors", s->errors.load()},
                    {"error", s->error},
+                   {"scan_frame", xgc2_math::scene::scanFrameName(s->body_config.scan_frame)},
+                   {"mode", s->body_config.mode == xgc2_math::scene::SensorConfig::kPenetrating ? "penetrating" :
+                            s->body_config.mode == xgc2_math::scene::SensorConfig::kRaycast ? "raycast" : "depth"},
                    {"backend", s->gpu ? "gpu" : "cpu"}});
     }
   return j;

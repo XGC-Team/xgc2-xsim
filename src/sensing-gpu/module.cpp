@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <xgc2_sensing/gpu.h>
 #include <xgc2_math/scene/sensor_metadata.hpp>
+#include <flann/flann.hpp>
 #include <opengl_sim.hpp>
 #include <algorithm>
 #include <cctype>
@@ -39,15 +40,32 @@ void error_text(char *error, size_t size, const char *message) noexcept {
   if (error && size) std::snprintf(error, size, "%s", message);
 }
 
+// PCL's radiusSearch builds temporary index/distance vectors and copies every
+// return. Use its same XYZ FLANN tree and leaf size, collecting unsorted
+// source indices directly into the owner's preallocated buffer.
+class RadiusCandidates final : public ::flann::ResultSet<float> {
+public:
+  RadiusCandidates(float radius_squared, std::vector<int>& indices)
+      : limit_(radius_squared), indices_(indices) { indices_.clear(); }
+  bool full() const override { return true; }
+  float worstDist() const override { return limit_; }
+  void addPoint(float distance, size_t index) override {
+    if (distance < limit_) indices_.push_back(static_cast<int>(index));
+  }
+private:
+  float limit_;
+  std::vector<int>& indices_;
+};
+
 class Renderer {
 public:
   std::unique_ptr<opengl_pointcloud_render> renderer{new opengl_pointcloud_render};
   pcl::PointCloud<pcl::PointXYZI>::Ptr rendered{new pcl::PointCloud<pcl::PointXYZI>};
   unsigned framebuffer = 0, color_buffer = 0, depth_buffer = 0, depth_format = 0;
   int buffer_width = 0, buffer_height = 0;
-  pcl::KdTreeFLANN<PointType> index{false};
+  std::vector<float> map_xyz;
+  std::unique_ptr<::flann::KDTreeSingleIndex<::flann::L2_Simple<float>>> index;
   std::vector<int> candidates;
-  std::vector<float> distances;
   std::unique_ptr<PointFilter> filter;
 
   xgc2_sensing_gpu_projection last_projection{};
@@ -94,8 +112,12 @@ public:
     }
     if (!renderer->read_pointcloud_frommemory(cloud))
       throw std::runtime_error("original GPU context/static upload initialization failed; no CPU fallback");
-    index.setInputCloud(cloud.makeShared());
-    candidates.reserve(count);distances.reserve(count);rendered->points.reserve(count);
+    map_xyz.assign(xyz, xyz + 3*count);
+    index = std::make_unique<::flann::KDTreeSingleIndex<::flann::L2_Simple<float>>>(
+        ::flann::Matrix<float>(map_xyz.data(), count, 3), ::flann::KDTreeSingleIndexParams(15));
+    index->buildIndex();
+    candidates.reserve(count);
+    rendered->points.reserve(count);
     const char *vendor = reinterpret_cast<const char *>(glGetString(GL_VENDOR));
     const char *name = reinterpret_cast<const char *>(glGetString(GL_RENDERER));
     const char *version = reinterpret_cast<const char *>(glGetString(GL_VERSION));
@@ -178,29 +200,44 @@ void *create(const float *xyz, size_t count, const xgc2_sensing_gpu_projection *
     catch (...) { error_text(error, error_size, "GPU creation failed"); }
   return nullptr;
 }
-int scan(void *renderer, const double position[3], const double orientation[4], double stamp,
-         const xgc2_sensing_gpu_projection *projection, xgc2_sensing_gpu_grow grow, void *context,
-         char *error, size_t error_size) noexcept {
+int scan_observation(void *renderer, const double position[3], const double orientation[4], double stamp,
+                     const xgc2_sensing_gpu_projection *projection, xgc2_sensing_scan_frame frame,
+                     xgc2_sensing_gpu_grow grow, void *context, float *ranges, size_t count,
+                     char *error, size_t error_size) noexcept {
   error_text(error, error_size, "");
   try {
     if (!renderer || !position || !orientation || !grow || !std::isfinite(stamp))
       throw std::invalid_argument("GPU scan requires renderer, pose, stamp and storage");
     const Eigen::Vector3d p(position[0], position[1], position[2]);
-    const Eigen::Quaterniond q(orientation[0], orientation[1], orientation[2], orientation[3]);
-    if (!p.allFinite() || !q.coeffs().allFinite() || q.norm() < 1e-12)
-      throw std::invalid_argument("GPU scan pose invalid");
+    if (!p.allFinite()) throw std::invalid_argument("GPU scan pose invalid");
+    Eigen::Quaterniond q = Eigen::Quaterniond::Identity();
+    if (frame == XGC2_SENSING_BODY_ATTACHED) {
+      q = Eigen::Quaterniond(orientation[0], orientation[1], orientation[2], orientation[3]);
+      if (!q.coeffs().allFinite() || q.norm() < 1e-12) throw std::invalid_argument("GPU scan pose invalid");
+    } else if (frame != XGC2_SENSING_WORLD_ALIGNED) {
+      throw std::invalid_argument("invalid GPU scan frame");
+    }
     auto* owner = static_cast<Renderer*>(renderer);
     const auto& m = owner->configuration(projection);
+    if ((ranges || count) && (!ranges || projection->penetrating ||
+        count != size_t(m.h_res) * size_t(m.v_res)))
+      throw std::invalid_argument("GPU raster range buffer size or mode invalid");
     owner->renderer->activate();
-    PointType center;center.x=p.x();center.y=p.y();center.z=p.z();
-    owner->index.radiusSearch(center,m.range_m,owner->candidates,owner->distances);
+    const Eigen::Vector3f center = p.cast<float>();
+    RadiusCandidates nearby(static_cast<float>(m.range_m * m.range_m), owner->candidates);
+    owner->index->findNeighbors(nearby, center.data(), ::flann::SearchParams(-1, 0, false));
     // Opaque rasterization preserves source order for deterministic depth ties.
     // Penetrating point sets do not need the two O(N log N) distance/index sorts.
     if (!projection->penetrating) std::sort(owner->candidates.begin(),owner->candidates.end());
     if(projection->penetrating) {
-      if(!owner->filter) { owner->filter.reset(new PointFilter); owner->filter->load(owner->renderer->pointBuffer(),owner->index.getInputCloud()->size()); }
+      if(!owner->filter) { owner->filter.reset(new PointFilter); owner->filter->load(owner->renderer->pointBuffer(),owner->map_xyz.size()/3); }
       owner->filter->scan(p,q,*projection,owner->candidates,*owner->rendered);
-    } else { owner->renderer->selectPoints(owner->candidates); owner->scan(p, q, stamp, m); }
+    } else {
+      owner->renderer->selectPoints(owner->candidates);
+      owner->renderer->ordered_ranges = ranges;
+      struct Reset { float*& ptr; ~Reset() { ptr = nullptr; } } reset{owner->renderer->ordered_ranges};
+      owner->scan(p, q, stamp, m);
+    }
     const auto &points = *owner->rendered;
     if (points.size() > SIZE_MAX / 16) throw std::length_error("GPU scan payload too large");
     auto *bytes = static_cast<unsigned char *>(grow(context, points.size() * 16));
@@ -215,11 +252,19 @@ int scan(void *renderer, const double position[3], const double orientation[4], 
     catch (...) { error_text(error, error_size, "GPU scan failed"); }
   return -1;
 }
+int scan(void *renderer, const double position[3], const double orientation[4], double stamp,
+         const xgc2_sensing_gpu_projection *projection, xgc2_sensing_gpu_grow grow, void *context,
+         char *error, size_t error_size) noexcept {
+  return scan_observation(renderer, position, orientation, stamp, projection, XGC2_SENSING_BODY_ATTACHED,
+                          grow, context, nullptr, 0, error, error_size);
+}
 void destroy(void *renderer) noexcept { delete static_cast<Renderer *>(renderer); }
-const xgc2_sensing_gpu_api api = {XGC2_SENSING_GPU_ABI, sizeof(xgc2_sensing_gpu_api), create, scan, destroy};
+const xgc2_sensing_gpu_api api = {XGC2_SENSING_GPU_ABI, sizeof(xgc2_sensing_gpu_api), create, scan, destroy, scan_observation};
+const xgc2_sensing_gpu_api legacy = {1, offsetof(xgc2_sensing_gpu_api, scan_observation), create, scan, destroy, nullptr};
 }
 
 extern "C" __attribute__((visibility("default")))
 const xgc2_sensing_gpu_api *xgc2_sensing_gpu_entry(uint32_t abi) {
+  if (abi == 1) return &legacy;
   return abi == XGC2_SENSING_GPU_ABI ? &api : nullptr;
 }

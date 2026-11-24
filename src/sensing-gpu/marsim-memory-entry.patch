@@ -1,6 +1,6 @@
 --- a/local_sensing/include/opengl_sim.hpp
 +++ b/local_sensing/include/opengl_sim.hpp
-@@ -59,17 +59,32 @@
+@@ -59,17 +59,33 @@
      glViewport(0, 0, screen_width, screen_height);
  }
  
@@ -22,6 +22,7 @@
      void input_dyn_clouds(pcl::PointCloud<pcl::PointXYZI> input_cloud);
  
 +    void activate() const { if (window != nullptr) glfwMakeContextCurrent(window); }
++    float* ordered_ranges = nullptr; // Borrowed for a single ABI scan.
 +    void setOffscreen() { offscreen = true; }
 +    GLuint pointBuffer() const { return VBO; }
 +    void selectPoints(const std::vector<int>& indices) {
@@ -35,7 +36,7 @@
      private:
      int UI_WIDTH;
      int width = 350;
-@@ -83,8 +98,11 @@
+@@ -83,8 +99,14 @@
      float u0 = width*0.5;
      float v0 = width*0.5;
      glm::mat4 projection, view;
@@ -44,12 +45,15 @@
 +    unsigned int VBO = 0, VAO = 0, EBO = 0;
 +    GLFWwindow* window = nullptr;
 +    bool offscreen = false;
++    bool aligned_axes = false;
++    std::vector<float> depth_pixels, red_channel;
++    cv::Mat flipped_depth;
 +    bool glfw_started = false;
 +    bool glad_initialized = false;
      Shader ourShader;
  
      int use_avia_pattern = 0;
-@@ -103,7 +121,8 @@
+@@ -103,7 +125,8 @@
      int cube_numx,cube_numy,cube_numz;
  
      float downsample_res = 0.01;
@@ -59,7 +63,7 @@
      float cover_dis = 0.55 * 1.7321 * downsample_res;
      float polar_resolution_max = 1.0/fu*(cos(1)*cos(1))*180/M_PI;;
      float effect_range = cover_dis / sin(0.5 * polar_resolution_max * M_PI / 180.0);;
-@@ -157,6 +176,8 @@
+@@ -157,6 +180,8 @@
      void load_normal_file(std::string file_name, pcl::PointCloud<pcl::Normal>& normal_ptcloud);
      inline void glDrawColouredCube_atrandompos(Eigen::Vector3f pos, double length);
      void HSV2BGR(HSV &hsv, BGR &bgr);
@@ -68,7 +72,7 @@
      void init_pointcloud_data();
      inline void glDrawColouredCube_alpha(GLfloat axis_min, GLfloat axis_max, float alpha);
      template<typename T>
-@@ -182,7 +203,7 @@
+@@ -182,7 +207,7 @@
  
  };
  
@@ -77,7 +81,7 @@
                                      float near,float far,int sensing_rate,int use_avia_pattern, int use_os128_pattern, int use_minicf_pattern)
  {
      this->width = width;
-@@ -196,13 +217,14 @@
+@@ -196,13 +221,14 @@
      this->yaw_fov = yaw_fov_;
      this->vertical_fov = vertical_fov_;
      this->downsample_res = downsample_res;
@@ -94,7 +98,7 @@
      this->sensing_rate = sensing_rate;
      this->use_avia_pattern = use_avia_pattern;
      this->use_os128_pattern = use_os128_pattern;
-@@ -272,11 +294,19 @@
+@@ -272,11 +298,19 @@
  //     glViewport(0, 0, screen_width, screen_height);
  // }
  
@@ -116,7 +120,7 @@
      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-@@ -293,8 +323,9 @@
+@@ -293,8 +327,9 @@
      if (window == NULL)
      {
          std::cout << "Failed to create GLFW window" << std::endl;
@@ -128,7 +132,7 @@
      }
      glfwMakeContextCurrent(window);
      // glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
-@@ -309,9 +340,11 @@
+@@ -309,9 +344,11 @@
      if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
      {
          std::cout << "Failed to initialize GLAD" << std::endl;
@@ -141,7 +145,7 @@
      // configure global opengl state
      // -----------------------------
      glEnable(GL_DEPTH_TEST);
-@@ -337,6 +370,15 @@
+@@ -337,6 +374,15 @@
  
      std::cout << "shader path = " << vertex_path << std::endl;;
  
@@ -157,7 +161,7 @@
      // std::cout << "You Pushed a button, now open file: " << a_string.Get() << endl;
      load_pcd_file( map_filename ,cloud_color_mesh);
  
-@@ -420,6 +462,19 @@
+@@ -420,6 +466,19 @@
          }    
      }
  
@@ -177,7 +181,7 @@
      init_pointcloud_data();
      // preprocess(cloud_color_mesh,all_normals);
      cout << "Load data finish " << endl;
-@@ -450,11 +505,19 @@
+@@ -450,11 +509,19 @@
  }
  
  opengl_pointcloud_render::~opengl_pointcloud_render(){
@@ -202,7 +206,7 @@
  }
  
  void opengl_pointcloud_render::render_pointcloud(pcl::PointCloud<PointType>::Ptr output_pointcloud, Eigen::Vector3f camera_pos, \
-@@ -527,8 +590,8 @@
+@@ -527,8 +594,8 @@
          }else if(use_os128_pattern == 1)
          {
              pattern_matrix.setConstant(0);
@@ -213,7 +217,7 @@
              for (int i = 0; i < 128; i++)
              {
              int y = bottom_pattern + i * step + round(0.5 * height);
-@@ -560,8 +623,8 @@
+@@ -560,8 +627,8 @@
  
              for (double t_i = t_start; t_i < t_start + t_duration; t_i = t_i + point_duration)
              {
@@ -224,18 +228,119 @@
  
              // ROS_INFO("X = %d, Y = %d",x,y);
              if (x > (width - 1))
-@@ -628,8 +691,8 @@
-         glm::vec2 fov = glm::vec2(yaw_fov,vertical_fov);
-         ourShader.setVec2("fov",fov);
+@@ -586,89 +653,32 @@
+             }
+         }
  
+-        //trans odom to matrix
+-        Eigen::Matrix3f body2world_matrix = camera_q.toRotationMatrix();
+-        body2world = body2world_matrix;
+-        glm::vec3 cameraPos = glm::vec3(camera_pos(0), camera_pos(1), camera_pos(2));
+         camera = camera_pos;
+-
+-        // std::cout << body2world_matrix << std::endl;
+-
+-        Eigen::Vector3f body_x, body_z;
+-        body_x << 1, 0, 0;
+-        body_z << 0, 0, 1;
+-        body_x = body2world_matrix * body_x;
+-        body_z = body2world_matrix * body_z;
+-        glm::vec3 cameraFront    = glm::vec3(body_x(0), body_x(1), body_x(2));
+-        glm::vec3 cameraUp    = glm::vec3(body_z(0), body_z(1), body_z(2));
+-
+-        // std::cout << cameraUp.x << ", " << cameraUp.y << ", " << cameraUp.z << std::endl;
+-        // std::cout << cameraFront.x << ", " << cameraFront.y << ", " << cameraFront.z << std::endl;
+-
+-        // render
+-        // ------
+-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); 
+-
+-        // activate shader
++        aligned_axes = camera_q.vec().isZero(0);
++        glClearColor(0, 0, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+         ourShader.use();
+-
+-        // pass projection matrix to shader (note that in this case it could change every frame)
+-        projection = glm::perspective((float)atan(((float)width)/(2*fv))*2, (float)width / (float)height, near, far);
+-        ourShader.setMat4("projection", projection);
+-
+-        // camera/view transformation
+-        // view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);//original linear project
+-        view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);
+-        ourShader.setMat4("view", view);
+-
+-        glm::vec2 sensing_range = glm::vec2(near,far);
+-        ourShader.setVec2("range", sensing_range);
+-
+-        glm::vec2 fov = glm::vec2(yaw_fov,vertical_fov);
+-        ourShader.setVec2("fov",fov);
+-
 -        glm::vec2 res = glm::vec2(downsample_res,polar_res);
 -        ourShader.setVec2("res",res);
+-
+-        glm::mat3 rotation_mat;
+-        Eigen::Matrix3f world2body = body2world_matrix.transpose();//
+-
+-        for(int i = 0; i < 3;i++)
+-        {
+-            for(int j = 0;j < 3;j++)
+-            {
+-                rotation_mat[i][j] = world2body(j,i);
+-            }
+-        }
+-        
+-        // glm::mat3 rotation_mat = glm::make_mat3x3((body2world_matrix.transpose()));
+-        ourShader.setMat3("rot",rotation_mat);
+-
+-        // glm::vec3 curpos = glm::vec3()
+-        ourShader.setVec3("pos",cameraPos);
+-
+-        //translate matrix to eigen
+-        Eigen::Matrix4f eigen_view = Eigen::Matrix4f::Identity();
+-        for(int i = 0; i < 4; i++)
+-        {
+-            for(int j = 0; j < 4; j++)
+-            {
+-                eigen_view(i,j) = view[j][i];
+-            }
+-        }
+-        Eigen::Matrix4f eigen_proj = Eigen::Matrix4f::Identity();
+-        for(int i = 0; i < 4; i++)
+-        {
+-            for(int j = 0; j < 4; j++)
+-            {
+-                eigen_proj(i,j) = projection[i][j];
++        ourShader.setBool("alignedAxes", aligned_axes);
++        ourShader.setVec2("range", glm::vec2(near, far));
++        ourShader.setVec2("fov", glm::vec2(yaw_fov, vertical_fov));
 +        ourShader.setVec2("angular_step", glm::vec2(horizontal_step, vertical_step));
 +        ourShader.setFloat("point_spacing", downsample_res);
++        const glm::vec3 pos(camera.x(), camera.y(), camera.z());
++        ourShader.setVec3("pos", pos);
++        if (!aligned_axes) {
++            body2world = camera_q.toRotationMatrix();
++            const glm::vec3 forward(body2world(0,0), body2world(1,0), body2world(2,0));
++            const glm::vec3 up(body2world(0,2), body2world(1,2), body2world(2,2));
++            const auto camera_view = glm::lookAt(pos, pos + forward, up);
++            glm::mat3 world_to_body;
++            for (int col = 0; col < 3; ++col) {
++                for (int row = 0; row < 3; ++row) {
++                    world_to_body[col][row] = body2world(col,row);
++                    camera2world(row,col) = camera_view[row][col];
++                }
+             }
++            ourShader.setMat3("rot", world_to_body);
+         }
+-        camera2world = eigen_view.block<3,3>(0,0).transpose();
+-        // std::cout << eigen_view << std::endl;
+-        // std::cout << eigen_proj << std::endl;
+-
+         system_clock::time_point t0 = system_clock::now();
  
-         glm::mat3 rotation_mat;
-         Eigen::Matrix3f world2body = body2world_matrix.transpose();//
-@@ -727,8 +790,10 @@
+         //FoV checker
+@@ -727,8 +737,10 @@
          // glDrawElements(GL_POINTS, g_eigen_pt_vec.size()/2, GL_UNSIGNED_INT, 0);
          glDrawElements(GL_POINTS, points_index_infov.size(), GL_UNSIGNED_INT, 0);
  
@@ -248,7 +353,17 @@
  
          // system_clock::time_point t3 = system_clock::now();
          // auto dur2 = t3 - t1;
-@@ -803,8 +868,8 @@
+@@ -795,7 +807,8 @@
+         temp_point(2) = dyn_clouds.points[i].z;
+ 
+         // fov check
+-        Eigen::Vector3f temp_point_cam = body2world.transpose() * (temp_point - camera);
++        Eigen::Vector3f temp_point_cam = temp_point - camera;
++        if (!aligned_axes) temp_point_cam = (body2world.transpose() * temp_point_cam).eval();
+ 
+         // project to depth image and interline
+         float depth = temp_point_cam.norm();
+@@ -803,8 +816,8 @@
              continue;
  
          Eigen::Vector3f temp_point_cam_norm = temp_point_cam.normalized();
@@ -259,7 +374,7 @@
          if(cen_theta_index < 0 || cen_theta_index >= width || cen_fi_index < 0 || cen_fi_index >= height)
              continue;
  
-@@ -816,17 +881,18 @@
+@@ -816,17 +829,18 @@
              if(depth_image.at<float>(cen_fi_index,cen_theta_index) > depth)
                  depth_image.at<float>(cen_fi_index,cen_theta_index) = depth;
          }else{
@@ -284,7 +399,16 @@
  
              for (int theta_index_o = theta_start;
                  theta_index_o <= theta_end; theta_index_o++)
-@@ -1180,7 +1246,8 @@
+@@ -1115,7 +1129,7 @@
+ 
+     // depth_interline_on_depthimage(depth_image);
+ 
+-    cv::Mat pattern_image = cv::Mat::zeros(height, width, CV_32F);
++
+ 
+     //trans linear project depth image to point cloud 
+     // for (int v = 0; v < height; v++)
+@@ -1180,12 +1194,13 @@
  
      //trans polar depth image to point clouds 
      // float polar_resolution = 0.2/180.0*3.14159265358;
@@ -294,7 +418,13 @@
      for (int v = 0; v < height; v++)
      {
          for (int u = 0; u < width; u++)
-@@ -1206,9 +1273,9 @@
+         {
+-            pattern_image.at<float>(v,u) = 30;
++            if (ordered_ranges) ordered_ranges[size_t(v)*width+u] = 0;
+             if(pattern_matrix(u,(height-1-v))>0)
+             {
+             float depth = depth_image.at<float>(v, u);
+@@ -1206,9 +1221,9 @@
                  // temp_point(1) = -depth * sin(vertical_fov/2/180.0*3.14159265358*(v - v0)/(0.5*height));
                  // temp_point(2) = -depth * cos(vertical_fov/2/180.0*3.14159265358*(v - v0)/(0.5*height)) * cos(polar_res*(u-u0));
  
@@ -307,20 +437,110 @@
  
  
                  // if(v == v0 && u ==u0)
-@@ -1246,9 +1313,9 @@
-                 // temp_point(0) = (u - u0) * depth / fu;
-                 // temp_point(1) = -(v - v0) * depth / fv;
-                 // temp_point(2) = -depth;
+@@ -1220,7 +1235,8 @@
+                 // temp_point_world = camera2world.transpose() * (temp_point - camera);//.transpose()
+ 
+                 //interface with ros
+-                temp_point_world = camera2world * (temp_point) + camera;
++                if (aligned_axes) temp_point_world = camera + Eigen::Vector3f(-temp_point.z(), -temp_point.x(), temp_point.y());
++                else temp_point_world = camera2world * temp_point + camera;
+                 // temp_point_world = temp_point;
+ 
+                 // origin_cloud->points[v * width + u].x = temp_point_world(0);
+@@ -1239,38 +1255,8 @@
+ 
+                 //depth interline points vector construct
+ 
+-                pattern_image.at<float>(v,u) = depth;
++                if (ordered_ranges) ordered_ranges[size_t(v)*width+u] = depth;
+                 
+-            }else if(depth >= (far-0.1)){
+-                Eigen::Vector3f temp_point, temp_point_world;
+-                // temp_point(0) = (u - u0) * depth / fu;
+-                // temp_point(1) = -(v - v0) * depth / fv;
+-                // temp_point(2) = -depth;
 -                temp_point(0) = depth * cos(polar_res_rad*(v - v0)) * sin(polar_res_rad*(u-u0));
 -                temp_point(1) = -depth * sin(polar_res_rad*(v - v0));
 -                temp_point(2) = -depth * cos(polar_res_rad*(v - v0)) * cos(polar_res_rad*(u-u0));
-+                temp_point(0) = depth * cos(vertical_rad*(v - v0)) * sin(horizontal_rad*(u-u0));
-+                temp_point(1) = -depth * sin(vertical_rad*(v - v0));
-+                temp_point(2) = -depth * cos(vertical_rad*(v - v0)) * cos(horizontal_rad*(u-u0));
+-
+-                //using R and T from opengl
+-                // temp_point_world = camera2world.transpose() * (temp_point - camera);//.transpose()
+-
+-                //get normal vector
+-                temp_point.normalize();
+-                temp_point = 2*far*temp_point;
+-
+-                //interface with ros
+-                temp_point_world = camera2world * (temp_point) + camera;
+-
+-                // if do not want to show the points over sensing range, comment the following code
+-                // origin_cloud->points[v * width + u].x = temp_point_world(0);
+-                // origin_cloud->points[v * width + u].y = temp_point_world(1);
+-                // origin_cloud->points[v * width + u].z = temp_point_world(2);
+-                // origin_cloud->points[v * width + u].intensity = density_matrix(v,u);
+-                // depth_ptcloud_vec[v * width + u] = temp_point_world;
+-
+-                // origin_cloud->points[v * width + u].x = 0;
+-                // origin_cloud->points[v * width + u].y = 0;
+-                // origin_cloud->points[v * width + u].z = 0;
+-                // depth_ptcloud_vec[v * width + u] = Eigen::Vector3f(0,0,0);
  
-                 //using R and T from opengl
-                 // temp_point_world = camera2world.transpose() * (temp_point - camera);//.transpose()
-@@ -1881,7 +1948,7 @@
+             }
+             }
+@@ -1342,7 +1328,8 @@
+ 
+         int image_width = width;
+         int image_height = height;
+-        GLfloat mypixels[ image_width * image_height ];//GLushort GLuint
++        depth_pixels.resize(size_t(width)*height);
++        float* mypixels = depth_pixels.data();
+         // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
+         // (int)(5*width*(1-0.8*0.5*640.0*480.0))
+         // glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
+@@ -1369,7 +1356,8 @@
+         // cv::waitKey(1);
+ 
+         // only read red channel image and set as density reference, float
+-        GLfloat red_pixels[ image_width * image_height ];
++        red_channel.resize(size_t(width)*height);
++        float* red_pixels = red_channel.data();
+         glReadPixels(  0 , 0, image_width, image_height, GL_RED, GL_FLOAT, red_pixels );
+         cv::Mat red_image_mat(image_height, image_width, CV_32FC1, red_pixels);
+         cv::flip(red_image_mat, red_image_mat , 0 );
+@@ -1425,7 +1413,7 @@
+ 
+         // std::cout << image_mat << std::endl;
+         // std::cout << image_mat.rows << " " <<  image_mat.cols << std::endl;
+-        cv::Mat image_aft_flip;
++        cv::Mat& image_aft_flip = flipped_depth;
+ 
+         //original 
+         cv::flip(image_mat, image_aft_flip , 0 );
+@@ -1434,7 +1422,12 @@
+ 
+         // colormap_depth_img(image_mat);
+         // cv::imshow("Depth", );//
+-        colormap_depth_img(image_aft_flip);
++        // Convert the native depth buffer in place; the display-only color map
++        // has no consumer on the sensing path.
++        for (int row = 0; row < height; ++row) {
++            float* values = image_aft_flip.ptr<float>(row);
++            for (int col = 0; col < width; ++col) values[col] = 2*(values[col]-0.5)*far;
++        }
+         // cv::waitKey(1);
+ 
+         // depth_interline_on_depthimage(image_aft_flip);
+@@ -1515,7 +1508,8 @@
+ {
+         int image_width = 2*width;
+         int image_height = 2*height;
+-        GLfloat mypixels[ image_width * image_height ];//GLushort GLuint
++        depth_pixels.resize(size_t(width)*height);
++        float* mypixels = depth_pixels.data();
+         // glReadPixels( (int)(5*width*(0.2+0.8*0.5)) , (int)(5*width*(1-0.8*0.5/640.0*480.0)), (int)(5*width*0.8*0.5), (int)(5*width*0.8*0.5/640.0*480.0), GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );//GL_UNSIGNED_SHORT GL_UNSIGNED_INT
+         // (int)(5*width*(1-0.8*0.5*640.0*480.0))
+         glReadPixels( (int)(2*width) , (int)(1*height)-30, image_width, image_height, GL_DEPTH_COMPONENT, GL_FLOAT , mypixels );
+@@ -1881,7 +1875,7 @@
      cout << "Number of points = " << g_eigen_pt_vec.size() / 20000.0 << "X 10000" << endl;
      cout << "Number of faces = " << g_eigen_tri_pt_vec.size() / 10000.0 << "X 10000" << endl;
  
@@ -331,7 +551,7 @@
  
 --- a/local_sensing/include/360camera.vs
 +++ b/local_sensing/include/360camera.vs
-@@ -3,126 +3,34 @@
+@@ -3,126 +3,36 @@
  layout (location = 1) in vec3 aColor;
  
  out vec3 ourColor;
@@ -342,6 +562,7 @@
  uniform vec2 range;
 -
  uniform mat3 rot;
++uniform bool alignedAxes;
  uniform vec3 pos;
 -
 -// uniform vec3 ()
@@ -463,7 +684,8 @@
 -}
 \ No newline at end of file
 +    const float PI = 3.14159265358;
-+    vec3 body = rot * (aPos - pos);
++    vec3 delta = aPos - pos;
++    vec3 body = alignedAxes ? delta : rot * delta;
 +    float depth = length(body);
 +    ourColor = aColor;
 +    coverage = vec2(1.0);

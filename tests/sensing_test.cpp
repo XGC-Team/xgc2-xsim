@@ -323,12 +323,6 @@ void penetrating_and_depth() {
     assert(!want.empty() && cloud == want);
     assert(beams.empty());
   }
-  // A penetrating model has no beams, whatever the request.
-  bool refused = false;
-  try {
-    sensors.prepare(entity(30, "beamless"), {{"mode", "penetrating"}, {"publish_beams", true}});
-  } catch (const std::invalid_argument &) { refused = true; }
-  assert(refused);
   sensors.stop();
 }
 
@@ -459,9 +453,87 @@ void fleet_on_workers() {
   for (const auto &m : fleet) assert(m.robot->sensor->errors == 0 && m.robot->sensor->misses == 0);
   sensors.stop();
 }
+// Fresh sensors distinguish world invariance from a hit in the pose cache.
+// Moving origins in the timing loop force an actual scan on every submission.
+void frame_matrix(const std::string& backend, bool benchmark) {
+  const auto tilted = yaw(.51) * Eigen::AngleAxisd(-.32, Eigen::Vector3d::UnitY()) *
+                      Eigen::AngleAxisd(.27, Eigen::Vector3d::UnitX());
+  const Eigen::Vector3d origin{.25, -.125, .5};
+  Sensors sensors(sceneFixture(world()), 1);
+  uint64_t id = 50;
+  for (std::string mode : {"raycast", "penetrating"}) {
+    for (std::string frame : {"world_aligned", "body_attached"}) {
+      Bytes identity_cloud, identity_beams, paired_cloud;
+      for (int variant = 0; variant < 3; ++variant) {
+        auto robot = entity(id++, "scan_frame" + std::to_string(variant));
+        const bool publish = variant != 2;
+        const auto q = variant == 0 ? Eigen::Quaterniond::Identity() : tilted;
+        const Json config{{"mode", mode}, {"backend", backend}, {"scan_frame", frame}, {"publish_beams", publish},
+                          {"h_res", 240}, {"v_res", 60}, {"range", 16}, {"min_range", .2},
+                          {"h_fov_deg", 110}, {"v_fov_deg", 75}, {"surface_spacing", .1}};
+        auto& sensor = robot->sensor;
+        sensor = sensors.prepare(robot, config);
+        auto status = sensors.status().back();
+        assert(status.at("scan_frame") == frame && status.at("mode") == mode && status.at("backend") == backend);
+        Bytes cloud, beams;
+        sensors.submit(state(robot, epoch, origin, q));
+        receive(sensor, cloud, beams);
+        assert(!cloud.empty() && sensor->computed_scans == 1);
+        if (variant == 0) { identity_cloud = cloud; identity_beams = beams; continue; }
+        if (variant == 2) { assert(beams.empty() && cloud == paired_cloud); }
+        else {
+          paired_cloud = cloud;
+          if (frame == "world_aligned") assert(identity_cloud == cloud && identity_beams == beams);
+          else assert(identity_cloud != cloud && identity_beams != beams);
+          const size_t nr = beams.size()/36;
+          assert(nr == (mode == "raycast" ? 240u*60 : cloud.size()/12));
+          const auto& c = sensor->body_config;
+          auto dirs = backend == "gpu" ? scene::gpuBodyBeamPattern(c) : scene::BeamPattern::make(c)->directions();
+          size_t hits = 0;
+          for (size_t i = 0; i < nr; ++i) {
+            const auto at = i*36;
+            Eigen::Vector3d d(number(beams,at+12),number(beams,at+16),number(beams,at+20));
+            if (mode == "raycast") {
+              const Eigen::Vector3d expected = frame == "world_aligned" ? dirs[i] : q * dirs[i];
+              assert((expected-d).norm() < 1e-6);
+            }
+            if (!number(beams,at+28)) { assert(mode == "raycast" && number(beams,at+24) == 16); continue; }
+            assert(hits*12 < cloud.size() && std::abs(d.norm()-1) < 1e-6);
+            const Eigen::Vector3d endpoint(number(cloud,12*hits),number(cloud,12*hits+4),number(cloud,12*hits+8));
+            assert((endpoint-origin-d*number(beams,at+24)).norm() < 2e-5);
+            ++hits;
+          }
+          assert(12*hits == cloud.size());
+        }
+        if (benchmark) {
+          std::vector<double> timings;
+          for (int n = 1; n <= 45; ++n) {
+            auto p = origin; p.y() += n*.001;
+            sensors.submit(state(robot, epoch + n*period, p, q));
+            receive(sensor, cloud, beams);
+            if (n > 5) timings.push_back(sensor->latency_ns.load()*1e-6);
+          }
+          assert(sensor->computed_scans == 46);
+          std::sort(timings.begin(), timings.end());
+          std::cout << backend << " " << frame << " " << mode << " beams=" << publish
+                    << " p50_ms=" << timings[20] << " p95_ms=" << timings[38] << std::endl;
+        }
+        if (variant == 1 && !benchmark) {
+          sensors.submit(state(robot, epoch+period, origin, Eigen::Quaterniond::Identity()));
+          receive(sensor, cloud, beams);
+          assert(sensor->cache_hits == (frame == "world_aligned" ? 1u : 0u));
+          assert(cloud == identity_cloud && beams == identity_beams);
+        }
+      }
+    }
+  }
+  sensors.stop();
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2) { frame_matrix(argv[1], true); return 0; }
+  frame_matrix("cpu", false);
   raycast_and_noise();
   beams_and_bodies(false);
   beams_and_bodies(true);

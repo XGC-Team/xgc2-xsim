@@ -8,7 +8,12 @@
 extern "C" {
 #endif
 
-#define XGC2_SENSING_GPU_ABI 1u
+#define XGC2_SENSING_GPU_ABI 2u
+
+typedef enum xgc2_sensing_scan_frame {
+  XGC2_SENSING_BODY_ATTACHED = 0,
+  XGC2_SENSING_WORLD_ALIGNED = 1
+} xgc2_sensing_scan_frame;
 
 typedef struct xgc2_sensing_gpu_projection {
   double range_m, min_range_m, h_fov_deg, v_fov_deg;
@@ -39,6 +44,12 @@ typedef struct xgc2_sensing_gpu_api {
               xgc2_sensing_gpu_grow grow, void *context,
               char *error, size_t error_size);
   void (*destroy)(void *renderer);
+  /* Frame-aware point scan. A raycast can also fill a row-major h_res*v_res range buffer.
+   * Positive values are hits in the returned cloud's order, zero denotes a miss. */
+  int (*scan_observation)(void *renderer, const double position[3], const double orientation_wxyz[4],
+                     double stamp_s, const xgc2_sensing_gpu_projection *projection,
+                     xgc2_sensing_scan_frame frame, xgc2_sensing_gpu_grow grow, void *context, float *ranges, size_t count,
+                     char *error, size_t error_size);
 } xgc2_sensing_gpu_api;
 
 /* Return null for an unsupported ABI. The table lives for the module lifetime. */

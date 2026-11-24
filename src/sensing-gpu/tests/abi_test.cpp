@@ -63,6 +63,8 @@ int main(int argc, char **argv) {
   if (!module) { std::cerr << dlerror() << '\n'; return 1; }
   auto entry = reinterpret_cast<decltype(&xgc2_sensing_gpu_entry)>(dlsym(module, "xgc2_sensing_gpu_entry"));
   assert(entry && !entry(0) && !entry(XGC2_SENSING_GPU_ABI + 1));
+  const auto *legacy = entry(1);
+  assert(legacy && legacy->abi == 1 && legacy->size == offsetof(xgc2_sensing_gpu_api, scan_observation));
   const auto *api = entry(XGC2_SENSING_GPU_ABI);
   assert(api && api->abi == XGC2_SENSING_GPU_ABI && api->size >= sizeof(*api));
   assert(api->create && api->scan && api->destroy);

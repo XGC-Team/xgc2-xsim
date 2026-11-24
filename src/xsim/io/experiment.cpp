@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include <xgc2_math/scene/sensor_model.hpp>
 #include <limits>
 #include <set>
 
@@ -63,7 +64,7 @@ Json sensor(const Json &authored, const std::string &ns, const std::string &defa
   Json lidar = raw;
   if (raw.is_boolean()) lidar = Json{{"enabled", raw.get<bool>()}};
   require(lidar.is_object(), "authored simpleLidar must be boolean or object");
-  const std::set<std::string> allowed{"enabled", "mode", "preset", "acceleration", "rateHz", "rangeMeters", "hFovDeg", "vFovDeg", "hRes", "vRes", "publishBeams", "bodyReturns"};
+  const std::set<std::string> allowed{"enabled", "mode", "scanFrame", "preset", "acceleration", "rateHz", "rangeMeters", "hFovDeg", "vFovDeg", "hRes", "vRes", "publishBeams", "bodyReturns"};
   for (auto i = lidar.begin(); i != lidar.end(); ++i) require(allowed.count(i.key()) != 0, "unknown authored lidar field: " + i.key());
   const auto acceleration = lidar.value("acceleration", std::string{});
   require(acceleration.empty() || acceleration == "auto" || acceleration == "cpu" || acceleration == "gpu", "unsupported authored acceleration");
@@ -87,6 +88,8 @@ Json sensor(const Json &authored, const std::string &ns, const std::string &defa
   auto preset = lidar.value("preset", std::string{});
   require(mode_authored.empty() || mode_authored == "raycast" || mode_authored == "penetrating" || mode_authored == "depth_frustum", "unsupported lidar mode");
   require(preset.empty() || preset == "bridge_equivalent" || preset == "heading_cone_crop" || preset == "heading_halfspace_crop", "unsupported lidar preset");
+  const auto frame = lidar.value("scanFrame", std::string("body_attached"));
+  xgc2_math::scene::parseScanFrame(frame);
   if (!enabled) return nullptr;
   std::string mode = "raycast";
   double rate = 10, range = 20, hfov = 360, vfov = 30, heading_cos = 0, slab = 0;
@@ -109,13 +112,12 @@ Json sensor(const Json &authored, const std::string &ns, const std::string &defa
       if (v > 0) *pair.second = static_cast<int>(v);
     }
   const bool beams = lidar.value("publishBeams", false);
-  require(!(beams && mode == "penetrating"), "penetrating has no rays for beams");
-  require(!(beams && backend == "gpu"), "GPU point observations do not produce beams");
   if (mode == "depth_frustum") mode = "depth";
   Json result{{"backend", backend}, {"mode", mode}, {"topic", ns + "/simple_lidar/points"}, {"frame", "world"},
     {"rate_hz", rate}, {"range", range}, {"h_fov_deg", hfov}, {"v_fov_deg", vfov}, {"h_res", hres}, {"v_res", vres},
     {"surface_spacing", 0.1}, {"keep_buried", buried}, {"heading_crop", crop}, {"heading_cos_min", heading_cos},
     {"vertical_slab_tan", slab}, {"publish_beams", beams}, {"world_bodies", false}};
+  if (lidar.contains("scanFrame")) result["scan_frame"] = frame;
   if (backend != "cpu") { result["min_range"] = 0.1; result["point_cover_spacing"] = 0.1; }
   return result;
 }
@@ -171,7 +173,7 @@ Json experiment_config(const Json &input, int64_t epoch_ns, const std::string &s
   if (phase_t0_ns) config["phase_t0_ns"] = *phase_t0_ns;
   // The frozen asset facts are read once by Core. A saved point cloud
   // (sceneAsset.pointCloud) is published by the scene adapter's native lidar
-  // engine for point-only sensors. Complete beams always use the native
+  // engine for point-only and penetrating sensors. Complete grid beams use the native
   // scene geometry. The reference topic still has a single publisher.
   bool saved_cloud = false;
   if (input.contains("sceneAsset") && !input.at("sceneAsset").is_null()) {
@@ -258,7 +260,7 @@ Json experiment_config(const Json &input, int64_t epoch_ns, const std::string &s
     entity["body_returns"] = authored_lidar.is_object() ? authored_lidar.value("bodyReturns", false) : false;
     const auto desired_sensor = sensor(authored_sensors, ns, backend);
     if (!desired_sensor.is_null() &&
-        (!saved_cloud || (scene_backend == "xsim" && desired_sensor.at("publish_beams").get<bool>()))) {
+        (!saved_cloud || (scene_backend == "xsim" && desired_sensor.at("publish_beams").get<bool>() && desired_sensor.at("mode") != "penetrating"))) {
       entity["sensor"] = desired_sensor;
       if (saved_cloud) config["scene"]["saved_cloud_obstacle_format"] =
           input.at("sceneAsset").value("obstacleInputFormat", std::string{});

@@ -1,5 +1,6 @@
 #include <xgc2_sensing/gpu.h>
 #include <atomic>
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -53,12 +54,22 @@ int scan(void *handle, const double position[3], const double q[4], double stamp
   assert(bytes); std::memcpy(bytes, records, sizeof(records));
   return 0;
 }
+int scan_observation(void *handle, const double position[3], const double q[4], double stamp,
+                const xgc2_sensing_gpu_projection *p, xgc2_sensing_scan_frame, xgc2_sensing_gpu_grow grow, void *context,
+                float *ranges, size_t count, char *error, size_t size) {
+  if (ranges) {
+    assert(count == size_t(p->h_res) * p->v_res && count >= 3);
+    std::fill(ranges, ranges + count, 0.f);
+    ranges[0] = ranges[1] = ranges[2] = 1.f;
+  }
+  return scan(handle, position, q, stamp, p, grow, context, error, size);
+}
 void destroy(void *handle) {
   owner(static_cast<Renderer *>(handle)); ++destroys; delete static_cast<Renderer *>(handle);
 }
 }
 extern "C" const xgc2_sensing_gpu_api *xgc2_sensing_gpu_entry(uint32_t abi) {
-  static xgc2_sensing_gpu_api api{XGC2_SENSING_GPU_ABI, sizeof(xgc2_sensing_gpu_api), create, scan, destroy};
+  static xgc2_sensing_gpu_api api{XGC2_SENSING_GPU_ABI, sizeof(xgc2_sensing_gpu_api), create, scan, destroy, scan_observation};
   if (abi != XGC2_SENSING_GPU_ABI) return nullptr;
   if (mode("abi")) api.abi = 99;
   if (mode("size")) api.size = sizeof(api) - 1;

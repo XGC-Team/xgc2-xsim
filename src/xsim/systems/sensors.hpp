@@ -47,6 +47,7 @@ struct Sensor {
   std::shared_ptr<GpuScene> gpu_scene;
   bool gpu = false, with_bodies=false, publish_beams=false;
   bool cacheable = false, cache_valid = false;
+  bool offset_origin = false;
   Eigen::Vector3d translation{Eigen::Vector3d::Zero()};
   Eigen::Quaterniond rotation{Eigen::Quaterniond::Identity()};
   int64_t period = 100000000, next = 0, next_requested = 0, last_submitted_stamp = 0;
@@ -70,8 +71,9 @@ struct Sensor {
   std::shared_ptr<const SensorPayload> cached_payload;
   std::vector<xgc2_math::scene::VehicleBody> others;
   xgc2_math::scene::SensorConfig body_config;
-  xgc2_math::scene::GpuBodyMergeScratch body_scratch;
-  std::vector<xgc2_math::scene::TaggedPoint> gpu_static_points, gpu_body_points;
+  std::vector<Eigen::Vector3d> gpu_pattern;
+  std::vector<float> gpu_ranges;
+  std::vector<uint8_t> gpu_records;
   std::atomic<uint64_t> misses{0}, scans{0}, errors{0};
   std::atomic<uint64_t> throttled{0}, cache_hits{0}, computed_scans{0}, published{0};
   std::atomic<uint64_t> rate_degradations{0}, rate_recoveries{0};

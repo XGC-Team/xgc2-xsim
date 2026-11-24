@@ -28,14 +28,14 @@ std::vector<uint8_t> observe(Sensors& sensors, World& world, const std::shared_p
                              Frame* observed = nullptr) {
   const auto requested_stamp = world.capture().stamp;
   std::map<int64_t, Frame> submitted;
-  Sample sample; std::vector<uint8_t> cloud;
+  Sample sample; std::vector<uint8_t> cloud, beams;
   const auto deadline = Clock::now() + std::chrono::seconds(5);
   for (;;) {
     require(Clock::now() < deadline, "native body observation timeout");
     auto frame = world.capture();
     submitted.emplace(frame.stamp, frame);
     sensors.submit_frame(frame);
-    if (Sensors::take(scanner->sensor, sample, cloud) && sample.stamp >= requested_stamp) {
+    if (Sensors::take(scanner->sensor, sample, cloud, &beams) && sample.stamp >= requested_stamp) {
       const auto found = submitted.find(sample.stamp);
       require(found != submitted.end(), "sample has no matching submitted body snapshot");
       if (observed) *observed = found->second;
@@ -45,6 +45,17 @@ std::vector<uint8_t> observe(Sensors& sensors, World& world, const std::shared_p
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   require(!scanner->sensor->errors, "native sensing error");
+  if (scanner->sensor->publish_beams) {
+    size_t point = 0;
+    for (size_t i = 0; i < beams.size(); i += 36) {
+      float returned; std::memcpy(&returned, beams.data()+i+28, 4);
+      if (!returned) continue;
+      require(point + 16 <= cloud.size() && std::memcmp(cloud.data()+point+12, beams.data()+i+32, 4) == 0,
+              "beam and point body IDs disagree");
+      point += 16;
+    }
+    require(point == cloud.size(), "each body hit needs one point");
+  }
   return cloud;
 }
 bool hit(const std::vector<uint8_t>& cloud, uint64_t target) {
@@ -77,7 +88,9 @@ int main(int argc, char** argv) {
     for (int selection = 0; selection < 4; ++selection) {
       World world(1700000000000000000LL);
       const double axis = selection == 3 ? -1 : 1;
-      auto scanner = add(world, "scanner", {0, 0, .5}, false, selection == 3 ? 3.141592653589793 : 0);
+      const bool aligned = selection == 1;
+      const double yaw = aligned ? 1.5 : selection == 3 ? 3.141592653589793 : 0;
+      auto scanner = add(world, "scanner", {0, 0, .5}, false, yaw);
       const bool visible = selection != 0;
       auto front = add(world, "front", {axis * 3, 0, .5}, visible);
       auto near = add(world, "near", {axis * 1.5, 1, .5}, selection == 1);
@@ -85,7 +98,8 @@ int main(int argc, char** argv) {
       require(!front->sensor && !near->sensor && !behind->sensor, "targets must have disabled sensors");
       scanner->sensor = sensors.prepare(scanner, {{"backend", backend}, {"mode", mode}, {"rate_hz", 4},
           {"range", 20}, {"min_range", .2}, {"h_res", 360}, {"v_res", 32},
-          {"h_fov_deg", 90}, {"v_fov_deg", 60}, {"surface_spacing", .1}, {"world_bodies", true}});
+          {"h_fov_deg", 90}, {"v_fov_deg", 60}, {"surface_spacing", .1}, {"world_bodies", true},
+          {"scan_frame", aligned ? "world_aligned" : "body_attached"}, {"publish_beams", aligned && backend != "auto"}});
       if (backend != "cpu") require(scanner->sensor->gpu && !scanner->sensor->cpu, "real GPU path required");
       auto first = observe(sensors, world, scanner);
       require(hit(first, front->id) == visible, "front target bodyReturns flag ignored");
@@ -93,7 +107,7 @@ int main(int argc, char** argv) {
       require(hit(first, behind->id) == (visible && std::string(mode) == "penetrating"), "static/body occlusion mismatch");
       require(!hit(first, scanner->id), "scanner must exclude itself");
       if (selection == 3 && scanner->sensor->gpu)
-        require(scanner->sensor->gpu_static_points.empty(), "body-only fixture must have an empty GPU static result");
+        require(scanner->sensor->gpu_records.empty(), "body-only fixture must have an empty GPU static result");
       const auto computed = scanner->sensor->computed_scans.load();
       const auto start = position(world, front->id);
       move(world, front);
