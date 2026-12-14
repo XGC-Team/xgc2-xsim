@@ -153,8 +153,9 @@ public:
     if (dt == 0.0)
       return;
     const double yaw_before = yaw();
+    const Eigen::Vector3d base_vel_before = body_.base_velocity();
     body_.step(control_output_.allocation.target_rotor_speed, dt);
-    constrain_ground(dt);
+    constrain_ground(dt, &base_vel_before);
     yaw_rate_ = xgc2_math::normalizeAngle(yaw() - yaw_before) / dt;
   }
 
@@ -206,8 +207,9 @@ public:
       control_output_ = controller_.command_pva(feedback, command, dt,
                                                 landed(), mode_ == FlightMode::Land);
     }
+    const Eigen::Vector3d base_vel_before = body_.base_velocity();
     body_.step(control_output_.allocation.target_rotor_speed, dt);
-    if (constrain_ground(dt)) {
+    if (constrain_ground(dt, &base_vel_before)) {
       if (armed_ && mode_ == FlightMode::Land) {
         armed_ = false;
         controller_.reset();
@@ -223,9 +225,9 @@ private:
     if (!std::isfinite(dt) || dt < 0.0 || dt > kMaxStep)
       throw std::invalid_argument("flight model: dt must be in [0,.02]");
   }
-  bool constrain_ground(double dt) {
+  bool constrain_ground(double dt, const Eigen::Vector3d *base_vel_before = nullptr) {
     const Eigen::Vector3d omega_before = body_.angular_velocity_ref();
-    const auto result = resolveFlatGroundContact(body_, ground_z_, dt);
+    const auto result = resolveFlatGroundContact(body_, ground_z_, dt, base_vel_before);
     acceleration_ = result.base_acceleration_world;
     angular_acceleration_body_ = result.angular_acceleration_body;
     if (result.valid && dt > 0.0)

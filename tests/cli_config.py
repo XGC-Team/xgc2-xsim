@@ -107,10 +107,17 @@ def main(binary):
                 assert not parameter_accepted(key, spec['example']), 'XSim accepts the Gazebo-only key ' + key
             assert not parameter_accepted('typo', 1)
             assert 'pointCloudBackend' in accepted and accepted['pointCloudBackend']['default'] == 'auto'
+            assert 'modelStepMs' in accepted and accepted['modelStepMs']['default'] == 1
+            assert 'outputPeriodMs' in accepted and accepted['outputPeriodMs']['default'] == 5
+            assert 'telemetryRatesHz' in accepted and accepted['telemetryRatesHz']['default'] == {}
+            for bad_rates in ({'local': 0}, {'local': -1}, {'unknown': 100}, '100'):
+                bad_probe = copy.deepcopy(frozen)
+                bad_probe['scene']['parameters'] = {'telemetryRatesHz': bad_rates}
+                rejected(command, 'experiment:', json.dumps(bad_probe))
         else:
             print('SKIP scene parameter contract:', contract, 'not found')
 
-        def start(arguments, document, expected_ids=None):
+        def start(arguments, document, expected_ids=None, expected_telemetry=None):
             before = time.time_ns()
             process = subprocess.Popen(arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
@@ -137,8 +144,15 @@ def main(binary):
                     connection.request('GET','/v1/world',headers=headers)
                     response = connection.getresponse()
                     assert response.status == 200
-                    epoch = json.loads(response.read())['diagnostics']['epoch_ns']
+                    world_body = json.loads(response.read())
+                    epoch = world_body['diagnostics']['epoch_ns']
                     assert before <= epoch <= time.time_ns()
+                    if expected_telemetry is not None:
+                        assert world_body['diagnostics']['model_step_ns'] == expected_telemetry['model_step_ns'], world_body['diagnostics']
+                        telemetry = world_body['diagnostics']['telemetry']
+                        assert telemetry['snapshot_period_ns'] == expected_telemetry['snapshot_period_ns'], telemetry
+                        assert telemetry['requested_rates_hz'] == expected_telemetry['requested_rates_hz'], telemetry
+                        assert telemetry['effective_cap_hz'] == expected_telemetry['effective_cap_hz'], telemetry
                     connection.request('GET','/v1/entities',headers=headers)
                     response = connection.getresponse()
                     assert response.status == 200
@@ -170,6 +184,31 @@ def main(binary):
             process = start(command, document)
             stop(process)
             assert not endpoint.exists() and endpoint.parent.exists()
+        default_telemetry = {
+            'model_step_ns': 1000000,
+            'snapshot_period_ns': 5000000,
+            'requested_rates_hz': {'localization': 125, 'local': 100, 'imu': 100, 'imu_raw': 30,
+                                   'state': 1, 'extended_state': 1, 'target': 10},
+            'effective_cap_hz': {'localization': 125, 'local': 100, 'imu': 100, 'imu_raw': 30,
+                                 'state': 1, 'extended_state': 1, 'target': 10},
+        }
+        process = start(command, frozen, expected_telemetry=default_telemetry)
+        stop(process)
+        override_8ms = copy.deepcopy(mixed)
+        override_8ms['scene']['parameters'] = {
+            'modelStepMs': 2, 'outputPeriodMs': 8, 'telemetryRatesHz': {'local': 100, 'imu': 30},
+        }
+        override_8ms_telemetry = {
+            'model_step_ns': 2000000,
+            'snapshot_period_ns': 8000000,
+            'requested_rates_hz': {'localization': 125, 'local': 100, 'imu': 30, 'imu_raw': 30,
+                                   'state': 1, 'extended_state': 1, 'target': 10},
+            'effective_cap_hz': {'localization': 125, 'local': 100, 'imu': 30, 'imu_raw': 30,
+                                 'state': 1, 'extended_state': 1, 'target': 10},
+        }
+        process = start(command, override_8ms, expected_telemetry=override_8ms_telemetry)
+        stop(process)
+        assert not endpoint.exists() and endpoint.parent.exists()
         onboard = copy.deepcopy(mixed)
         for robot in onboard['robots']:
             if robot['slotId'] == 'scout-1':

@@ -1,9 +1,9 @@
 {
   "instance_id": "example-session-world",
   "epoch_ns": 1700000000000000000,
-  "model_step_ns": 2000000,
+  "model_step_ns": 1000000,
   "max_model_step_ns": 10000000,
-  "output_period_ns": 8000000,
+  "output_period_ns": 5000000,
   "catchup_batch": 8,
   "paused": true,
   "publish_clock": true,
@@ -12,7 +12,7 @@
   "telemetry_rates_hz": {
     "localization": 125,
     "local": 100,
-    "imu": 30,
+    "imu": 100,
     "imu_raw": 30,
     "state": 1,
     "extended_state": 1,

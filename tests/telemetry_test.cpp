@@ -9,13 +9,15 @@ using Json = nlohmann::json;
 
 int main() {
   const TelemetryRates defaults;
-  const Json expected{{"localization", 125}, {"local", 100}, {"imu", 30},
+  const Json expected{{"localization", 125}, {"local", 100}, {"imu", 100},
                       {"imu_raw", 30}, {"state", 1}, {"extended_state", 1},
                       {"target", 10}};
   assert(defaults.json() == expected);
   const auto changed = defaults.patched({{"localization", 500}, {"local", 15}, {"imu_raw", 0}});
   assert(changed.json().at("localization") == 500 && changed.json().at("local") == 15);
-  assert(changed.json().at("imu") == 30 && changed.json().at("imu_raw") == 0);
+  assert(changed.json().at("imu") == 100 && changed.json().at("imu_raw") == 0);
+  const auto lowered_imu = defaults.patched({{"imu", 30}});
+  assert(lowered_imu.json().at("imu") == 30 && lowered_imu.json().at("local") == 100);
   assert(changed.caps(8000000).at("localization") == 125);
   assert(changed.caps(8000000).at("local") == 15);
   assert(changed.caps(8000000).at("imu_raw") == 0);
@@ -39,7 +41,7 @@ int main() {
   for (int64_t stamp = 0; stamp < 10000000000LL; stamp += 8000000)
     for (size_t i = 0; i < counts.size(); ++i)
       if (schedule.due(TelemetryGroup(i), stamp, defaults)) ++counts[i];
-  assert((counts == std::array<size_t, TelemetryRates::count>{1250, 1000, 300, 300, 10, 10, 100}));
+  assert((counts == std::array<size_t, TelemetryRates::count>{1250, 1000, 1000, 300, 10, 10, 100}));
 
   // A 30 Hz request on a 100 Hz source must not drift down to 25 Hz.
   TelemetrySchedule noninteger;
@@ -149,6 +151,37 @@ int main() {
   assert(phased_end.due(TelemetryGroup::Localization, maximum - period / 2, defaults));
   assert(phased_end.due(TelemetryGroup::Localization, maximum, defaults));
   assert(!phased_end.due(TelemetryGroup::Localization, maximum, defaults));
+
+  // Default 5 ms output grid with single-authority 100 Hz local + 100 Hz imu:
+  // local and imu hit exact 10.0 ms intervals (zero jitter), untouched defaults stay verbatim,
+  // and canonical 125 Hz localization emits at exact 125.0 Hz mean rate with repeating
+  // 40 ms-cycle intervals {10, 10, 5, 10, 5} ms on the 5 ms snapshot grid.
+  {
+    assert(defaults.caps(5000000) == Json({{"localization", 125}, {"local", 100}, {"imu", 100},
+                                           {"imu_raw", 30}, {"state", 1}, {"extended_state", 1},
+                                           {"target", 10}}));
+    TelemetrySchedule grid5(0);
+    std::array<size_t, TelemetryRates::count> counts5{};
+    std::vector<int64_t> local_stamps, imu_stamps, loc_stamps;
+    for (int64_t stamp = 0; stamp < 10000000000LL; stamp += 5000000) {
+      for (size_t i = 0; i < counts5.size(); ++i) {
+        if (grid5.due(TelemetryGroup(i), stamp, defaults)) {
+          ++counts5[i];
+          if (i == size_t(TelemetryGroup::Local)) local_stamps.push_back(stamp);
+          if (i == size_t(TelemetryGroup::Imu)) imu_stamps.push_back(stamp);
+          if (i == size_t(TelemetryGroup::Localization)) loc_stamps.push_back(stamp);
+        }
+      }
+    }
+    assert((counts5 == std::array<size_t, TelemetryRates::count>{1250, 1000, 1000, 300, 10, 10, 100}));
+    for (size_t i = 1; i < local_stamps.size(); ++i)
+      assert(local_stamps[i] - local_stamps[i - 1] == 10000000);
+    for (size_t i = 1; i < imu_stamps.size(); ++i)
+      assert(imu_stamps[i] - imu_stamps[i - 1] == 10000000);
+    const std::array<int64_t, 5> expected_loc_deltas{10000000, 10000000, 5000000, 10000000, 5000000};
+    for (size_t i = 1; i < loc_stamps.size(); ++i)
+      assert(loc_stamps[i] - loc_stamps[i - 1] == expected_loc_deltas[(i - 1) % expected_loc_deltas.size()]);
+  }
 
   std::cout << "PASS: telemetry rates, absolute cadence, source cap, pause, reset, and overflow\n";
 }

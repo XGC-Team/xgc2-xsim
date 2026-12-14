@@ -189,10 +189,10 @@ void commands_queued_before_release() {
   auto fresh = drive(world, scout, 0.5);
   fresh->at = stale->at;
   world.submit(fresh);
-  run(world, 15);
+  run(world, 25);
   assert(stale->phase == 2 && !stale->result.success && stale->result.reason == 6);
   assert(fresh->phase == 2 && fresh->result.success);
-  run(world, 100);
+  run(world, 200);
   assert(state_of(world, scout).velocity.norm() > 0.4 && state_of(world, scout).velocity.norm() < 0.6);
 }
 

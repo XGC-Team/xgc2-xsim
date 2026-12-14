@@ -42,7 +42,7 @@ struct GroundContactResult {
 // impulse is zero. Armed Land uses that flag and does not disarm on the way
 // through the band. max_vel 0 keeps restitution at 0. Friction impulses use
 // the fixed world XY axes of this horizontal plane (fdir1 is unset). A
-// slip-following basis diverges on impact. The 32 passes are a solver bound,
+// slip-following basis diverges on impact. The 64 passes are a solver bound,
 // not a damping gain. Each pass solves one corner's normal impulse together
 // with that friction: the normal row of the point-mass matrix includes the
 // tangent impulse, and the tangent is then projected onto μ times the normal.
@@ -58,7 +58,7 @@ struct Fs150SupportFace {
   static constexpr double kFaceZ = -0.5 * kBoxZ; // -0.033 m, body frame
   static constexpr double kLevelBaseHeight = -kFaceZ; // 0.033 m above ground_z
   static constexpr int kCorners = 4;
-  static constexpr int kPasses = 32;
+  static constexpr int kPasses = 64;
 
   static Eigen::Vector3d corner(int index) {
     const double sx = (index & 1) ? 0.5 : -0.5;
@@ -154,9 +154,9 @@ inline Eigen::Matrix3d point_delassus(const RigidBodyModel &body,
 }
 } // namespace support_detail
 
-inline GroundContactResult resolveFlatGroundContact(RigidBodyModel &body,
-                                                    double world_ground_z,
-                                                    double dt = 0.0) {
+inline GroundContactResult resolveFlatGroundContact(
+    RigidBodyModel &body, double world_ground_z, double dt = 0.0,
+    const Eigen::Vector3d *base_velocity_before_step = nullptr) {
   using support_detail::apply_impulse;
   using support_detail::inverse_mass;
   GroundContactResult result;
@@ -339,7 +339,11 @@ inline GroundContactResult resolveFlatGroundContact(RigidBodyModel &body,
   result.base_acceleration_world = post_endpoints.base_world;
   result.angular_acceleration_body = post_endpoints.angular_body;
   if (dt > 0.0) {
-    result.base_acceleration_world += (body.base_velocity() - base_velocity_before) / dt;
+    if (held && base_velocity_before_step != nullptr)
+      result.base_acceleration_world =
+          (body.base_velocity() - *base_velocity_before_step) / dt;
+    else
+      result.base_acceleration_world += (body.base_velocity() - base_velocity_before) / dt;
     return result;
   }
   if (!held)

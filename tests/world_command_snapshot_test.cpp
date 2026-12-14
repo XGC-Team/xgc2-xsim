@@ -288,7 +288,7 @@ void fcu_reboot() {
   assert(other_after.position == other_before.position && other_after.velocity == other_before.velocity);
   assert(other_after.key.generation == other_before.key.generation);
   assert(future->phase == 3 && other_future->phase == 0);
-  for (unsigned i = 0; i != 6; ++i) { world.advance(); world.boundary(); }
+  for (unsigned i = 0; i != 12; ++i) { world.advance(); world.boundary(); }
   assert(other_future->phase == 2 && other_future->result.success);
   auto mode = command(Op::Mode, key);
   mode->mode = "OFFBOARD";

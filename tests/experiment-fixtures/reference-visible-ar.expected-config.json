@@ -87,8 +87,8 @@
   ],
   "epoch_ns": 1791271800123456789,
   "input_poll_ns": 5000000,
-  "model_step_ns": 2000000,
-  "output_period_ns": 8000000,
+  "model_step_ns": 1000000,
+  "output_period_ns": 5000000,
   "publish_clock": true,
   "reference_cloud_topic": "/xgc/scene/reference_cloud",
   "scene": {}

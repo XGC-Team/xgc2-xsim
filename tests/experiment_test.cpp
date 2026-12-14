@@ -1,8 +1,10 @@
 #include "io/config.hpp"
+#include "io/telemetry_rates.hpp"
 #include <cassert>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <fstream>
 #include <unistd.h>
 
@@ -196,6 +198,60 @@ int main(int argc, char **argv) {
   bool refused_lock = false;
   try { (void)config_for(invalid_lock); } catch (const std::exception &) { refused_lock = true; }
   assert(refused_lock);
+
+  // Single-authority timing defaults (1 ms step / 5 ms output / 100 Hz imu) and
+  // opt-in telemetryRatesHz overrides.
+  {
+    const auto omitted = config_for(original);
+    assert(omitted.at("model_step_ns") == 1000000);
+    assert(omitted.at("output_period_ns") == 5000000);
+    assert(omitted.at("input_poll_ns") == 5000000);
+    assert(!omitted.contains("telemetry_rates_hz"));
+    assert(xsim::TelemetryRates{}.json() ==
+           xsim::Json({{"localization", 125}, {"local", 100}, {"imu", 100},
+                       {"imu_raw", 30}, {"state", 1}, {"extended_state", 1},
+                       {"target", 10}}));
+    auto empty_rates = original;
+    empty_rates["scene"]["parameters"]["telemetryRatesHz"] = xsim::Json::object();
+    assert(config_for(empty_rates) == omitted);
+
+    auto override_cfg_in = original;
+    override_cfg_in["scene"]["parameters"]["modelStepMs"] = 2;
+    override_cfg_in["scene"]["parameters"]["outputPeriodMs"] = 8;
+    override_cfg_in["scene"]["parameters"]["telemetryRatesHz"] = {{"local", 100}, {"imu", 30}};
+    const auto override_cfg = config_for(override_cfg_in);
+    assert(override_cfg.at("model_step_ns") == 2000000);
+    assert(override_cfg.at("output_period_ns") == 8000000);
+    assert(override_cfg.at("telemetry_rates_hz") == xsim::Json({{"local", 100}, {"imu", 30}}));
+    const auto patched = xsim::TelemetryRates{}.patched(override_cfg.at("telemetry_rates_hz"));
+    assert(patched.json() == xsim::Json({{"localization", 125}, {"local", 100}, {"imu", 30},
+                                         {"imu_raw", 30}, {"state", 1}, {"extended_state", 1},
+                                         {"target", 10}}));
+    assert(patched.caps(override_cfg.at("output_period_ns").get<int64_t>()) ==
+           xsim::Json({{"localization", 125}, {"local", 100}, {"imu", 30},
+                       {"imu_raw", 30}, {"state", 1}, {"extended_state", 1}, {"target", 10}}));
+
+    auto all_channels = original;
+    all_channels["scene"]["parameters"]["telemetryRatesHz"] = {
+        {"localization", 125}, {"local", 100}, {"imu", 200}, {"imu_raw", 50},
+        {"state", 2}, {"extended_state", 2}, {"target", 12.5}};
+    assert(config_for(all_channels).at("telemetry_rates_hz") ==
+           all_channels["scene"]["parameters"]["telemetryRatesHz"]);
+
+    for (const auto &invalid : std::vector<xsim::Json>{
+             nullptr, xsim::Json::array(), 100, "100", true,
+             {{"unknown", 100}}, {{"vrpn", 125}},
+             {{"local", 0}}, {{"local", -10}}, {{"local", 1001}}, {{"local", 1e-20}},
+             {{"imu", "100"}}, {{"imu", true}}, {{"imu", nullptr}},
+             {{"local", 100}, {"imu", std::numeric_limits<double>::infinity()}},
+             {{"local", 100}, {"imu", std::numeric_limits<double>::quiet_NaN()}}}) {
+      auto bad = original;
+      bad["scene"]["parameters"]["telemetryRatesHz"] = invalid;
+      bool refused_rates = false;
+      try { (void)config_for(bad); } catch (const std::invalid_argument &) { refused_rates = true; }
+      assert(refused_rates);
+    }
+  }
 
   for (const char *key : {"sessionId", "runMode", "scene", "robots", "visualizationTopics"}) {
     auto modified = original; modified.erase(key);

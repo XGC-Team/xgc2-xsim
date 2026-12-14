@@ -256,9 +256,10 @@ int main() {
             "settled base stays near ground_z + 0.033");
 
     // FlightModel integrates the rigid interval first. The endpoint constraint
-    // then reports that interval's support acceleration.
+    // then reports that interval's support acceleration without drag-quadrature bias.
+    const Eigen::Vector3d rocked_vel_before = rocked.base_velocity();
     rocked.step(Eigen::Vector4d::Zero(), 0.002);
-    const auto imu = resolveFlatGroundContact(rocked, 0, 0.002);
+    const auto imu = resolveFlatGroundContact(rocked, 0, 0.002, &rocked_vel_before);
     require(imu.valid, "settled imu sample");
     const Eigen::Vector3d specific = rocked.state().orientation.conjugate() *
                                      (imu.base_acceleration_world - Eigen::Vector3d(0, 0, -rocked.parameters().gravity));

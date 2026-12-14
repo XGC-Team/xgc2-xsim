@@ -76,19 +76,34 @@ void parameters_from_link_mass_properties() {
                mass[i] * (d.squaredNorm() * Eigen::Matrix3d::Identity() -
                           d * d.transpose());
   }
+  const Eigen::Vector3d scale(0.82, 0.68, 0.75);
+  const Eigen::Matrix3d calibrated_inertia =
+      scale.cwiseSqrt().asDiagonal() * inertia * scale.cwiseSqrt().asDiagonal();
   const auto p = fs150EquivalentParameters();
   near(p.mass, total_mass, 1e-15, "aggregate mass");
   near_vector(p.body_origin_to_com, com, 1e-15, "aggregate COM");
-  near_vector(p.inertia, inertia, 1e-15, "aggregate inertia");
+  near_vector(p.inertia, calibrated_inertia, 1e-15, "calibrated P_rec_iso inertia");
+  near(p.thrust_coefficient, 3.591736767485822e-6, 1e-18, "calibrated kf");
+  near(p.motor_tau_up, 0.012, 1e-15, "calibrated tau_up");
+  near(p.motor_tau_down, 0.020, 1e-15, "calibrated tau_down");
+  near_vector(p.linear_drag, Eigen::Vector3d(0.55, 0.55, 0.30), 1e-15, "calibrated linear_drag");
+  require(p.inertia(0, 0) + p.inertia(1, 1) > p.inertia(2, 2),
+          "calibrated inertia must satisfy triangle inequality");
+  const double hover_motor =
+      (std::sqrt(p.mass * p.gravity / (4.0 * p.thrust_coefficient)) - 100.0) / 1000.0;
+  near(hover_motor, 0.36, 1e-9, "calibrated kf hovers at MPC_THR_HOVER=0.36");
   for (int i = 0; i < 4; ++i)
     near_vector(p.rotor_position[i] + com, positions[i + 2], 1e-15,
                 "rotor offset must be COM-relative");
   std::cout << "  aggregate COM=" << com.transpose()
-            << " J=" << inertia.diagonal().transpose() << '\n';
+            << " J=" << p.inertia.diagonal().transpose()
+            << " drag=" << p.linear_drag.transpose() << '\n';
 }
 
 void free_fall() {
-  RigidBodyModel model({1.0, -2.0, 0.0}, 0.7);
+  auto p = fs150EquivalentParameters();
+  p.linear_drag.setZero();
+  RigidBodyModel model({1.0, -2.0, 0.0}, 0.7, p);
   auto s = model.state();
   s.velocity = {0.4, -0.3, 1.2};
   model.set_state(s);
@@ -103,6 +118,43 @@ void free_fall() {
   require(model.base_position().z() < -3.0, "kernel must not clamp to ground");
   near(model.state().orientation.angularDistance(s.orientation), 0.0, 1e-14,
        "free fall cannot change orientation");
+}
+
+void body_frame_linear_drag() {
+  // Analytic exponential velocity decay in body FLU frame, SO(3) yaw-equivariance,
+  // and exact agreement between RK4 dynamics and endpoint_accelerations().
+  auto p = fs150EquivalentParameters();
+  p.gravity = 0.0;
+  auto other = p;
+  other.linear_drag = {0.45, 0.65, 0.30};
+  require(!(p == other), "operator== must compare linear_drag");
+
+  for (const auto &params : {p, other}) {
+    RigidBodyModel model({0.0, 0.0, 2.0}, 0.7, params);
+    auto s = model.state();
+    s.orientation = Eigen::AngleAxisd(0.7, Eigen::Vector3d::UnitZ()) *
+                    Eigen::AngleAxisd(0.25, Eigen::Vector3d::UnitY());
+    s.velocity = {1.4, -0.8, 0.6};
+    model.set_state(s);
+    const Eigen::Vector3d a0 = model.acceleration_world();
+    const Eigen::Vector3d v0 = s.velocity;
+    const double h = 1e-5;
+    model.step(Eigen::Vector4d::Zero(), h);
+    near_vector((model.state().velocity - v0) / h, a0, 1e-5,
+                "endpoint_accelerations matches RK4 linear drag derivative");
+
+    model.set_state(s);
+    const double t = 1.0;
+    advance(model, Eigen::Vector4d::Zero(), t, 0.001);
+    const Eigen::Vector3d v_body0 = s.orientation.conjugate() * v0;
+    const Eigen::Vector3d v_body_expected(
+        v_body0.x() * std::exp(-params.linear_drag.x() * t),
+        v_body0.y() * std::exp(-params.linear_drag.y() * t),
+        v_body0.z() * std::exp(-params.linear_drag.z() * t));
+    const Eigen::Vector3d v_world_expected = s.orientation * v_body_expected;
+    near_vector(model.state().velocity, v_world_expected, 1e-11,
+                "analytic body-frame exponential drag decay");
+  }
 }
 
 void balanced_hover() {
@@ -242,12 +294,17 @@ void base_com_kinematics() {
   const Eigen::Vector3d v0 = torque.base_velocity();
   const Eigen::Vector3d a0 = torque.base_acceleration();
   torque.step(s.rotor_speed, 1e-6);
-  near_vector((torque.base_velocity() - v0) / 1e-6, a0, 1e-7,
+  near_vector((torque.base_velocity() - v0) / 1e-6,
+              0.5 * (a0 + torque.base_acceleration()), 1e-10,
               "base acceleration includes angular-acceleration offset");
+  near_vector((torque.base_velocity() - v0) / 1e-6, a0, 2e-6,
+              "base acceleration forward difference within drag jerk");
 }
 
 void motor_step_and_impulse() {
-  RigidBodyModel model(Eigen::Vector3d::Zero());
+  auto vacuum = fs150EquivalentParameters();
+  vacuum.linear_drag.setZero();
+  RigidBodyModel model(Eigen::Vector3d::Zero(), 0.0, vacuum);
   const auto &p = model.parameters();
   const double target = 500.0;
   const double t = 0.03;
@@ -350,6 +407,27 @@ void input_validation() {
   p.inertia = Eigen::Matrix3d::Identity() * 1e-320;
   rejects([&] { RigidBodyModel bad({0, 0, 0}, 0, p); },
           "unrepresentable inertia inverse accepted");
+  p = fs150EquivalentParameters();
+  p.inertia = Eigen::Vector3d(1.0, 1.0, 2.1).asDiagonal();
+  rejects([&] { RigidBodyModel bad({0, 0, 0}, 0, p); },
+          "diagonal inertia violating triangle inequality accepted");
+  p.inertia = Eigen::Vector3d(1.0, 1.0, 2.0).asDiagonal();
+  rejects([&] { RigidBodyModel bad({0, 0, 0}, 0, p); },
+          "flat lamina inertia accepted");
+  const Eigen::Matrix3d rot =
+      (Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ()) *
+       Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitX())).toRotationMatrix();
+  p.inertia = rot * Eigen::Vector3d(1.0, 1.0, 2.1).asDiagonal() * rot.transpose();
+  rejects([&] { RigidBodyModel bad({0, 0, 0}, 0, p); },
+          "rotated inertia violating triangle inequality accepted");
+  for (const Eigen::Vector3d &bad_drag : {Eigen::Vector3d(-0.1, 0.0, 0.0),
+                                          Eigen::Vector3d(0.0, nan, 0.0),
+                                          Eigen::Vector3d(0.0, 0.0, inf)}) {
+    p = fs150EquivalentParameters();
+    p.linear_drag = bad_drag;
+    rejects([&] { RigidBodyModel bad({0, 0, 0}, 0, p); },
+            "invalid linear_drag accepted");
+  }
 
   p = fs150EquivalentParameters();
   p.inertia = Eigen::Matrix3d::Identity();
@@ -377,7 +455,8 @@ void input_validation() {
 int main() {
   const std::pair<const char *, void (*)()> tests[] = {
       {"parameter provenance", parameters_from_link_mass_properties},
-      {"free fall", free_fall}, {"balanced hover", balanced_hover},
+      {"free fall", free_fall}, {"body-frame linear drag", body_frame_linear_drag},
+      {"balanced hover", balanced_hover},
       {"single rotor signs", single_rotor_signs},
       {"torque-free coupling", torque_free_coupling},
       {"quaternion and frames", quaternion_and_frames},

@@ -30,10 +30,17 @@ def robot(slot, namespace, kind, position, *, sensor=False):
     }
 
 
-def session(robots=(), *, model_step_ms=2, output_period_ms=8, scene_file=None, reference=False):
+def session(robots=(), *, model_step_ms=1, output_period_ms=5, telemetry_rates_hz=None, scene_file=None, reference=False):
     frozen = json.loads((Path(__file__).parent/'experiment-fixtures/empty-world.input.json').read_text())
     frozen['robots'] = list(robots)
-    frozen['scene']['parameters'] = {'modelStepMs': model_step_ms, 'outputPeriodMs': output_period_ms}
+    params = {}
+    if model_step_ms is not None:
+        params['modelStepMs'] = model_step_ms
+    if output_period_ms is not None:
+        params['outputPeriodMs'] = output_period_ms
+    if telemetry_rates_hz is not None:
+        params['telemetryRatesHz'] = telemetry_rates_hz
+    frozen['scene']['parameters'] = params
     if scene_file:
         frozen['sceneAsset'] = {'sceneFile': str(scene_file)}
     if reference:

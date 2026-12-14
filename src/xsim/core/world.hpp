@@ -14,7 +14,7 @@ namespace xsim {
 class World : private xgc2::chassis_hold::ZeroSink, private xgc2::chassis_hold::FeedbackSource {
 public:
   // `instance` is the 32 hex digit incarnation of this world process; empty draws a random one.
-  World(int64_t epoch, int64_t dt = 2000000, int64_t output = 8000000,
+  World(int64_t epoch, int64_t dt = 1000000, int64_t output = 5000000,
         unsigned catchup = 8, int64_t maximum_step = 10000000,
         std::string instance = {});
   ~World();

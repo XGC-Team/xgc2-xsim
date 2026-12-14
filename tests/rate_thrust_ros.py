@@ -46,7 +46,7 @@ def scenario(x, rospy):
         return int(value['time']['nanoseconds'])
 
     def step():
-        result = x.operation('POST', '/v1/world/step', {'steps': 50})
+        result = x.operation('POST', '/v1/world/step', {'steps': 100})
         return int(result['result']['time']['nanoseconds'])
 
     def stamp(message):
@@ -163,11 +163,11 @@ def scenario(x, rospy):
 
     recovered = until(recover_step, 'PVA can replace the rate/thrust stream')
     assert stamp(recovered) > recover_start and recovered.type_mask == 7
-    # No input after the observed PVA stage; retain the original 600-step loss gate.
+    # No input after the observed PVA stage; retain the 1.2s OFFBOARD loss gate.
     loss_start = world_time()
-    loss_result = x.operation('POST', '/v1/world/step', {'steps': 600})
+    loss_result = x.operation('POST', '/v1/world/step', {'steps': 1200})
     loss_end = int(loss_result['result']['time']['nanoseconds'])
-    assert loss_end - loss_start == 1200000000, '600 original 2ms steps must remain 1.2s'
+    assert loss_end - loss_start == 1200000000, '1200 1ms steps must remain 1.2s'
     until(lambda: last('state').mode == 'AUTO.LOITER', 'existing OFFBOARD loss fallback')
     assert last('state').armed
     published = dict(rospy.get_published_topics())

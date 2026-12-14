@@ -280,4 +280,7 @@ if(XSIM_TESTS AND XSIM_ROS)
   set_property(TARGET xsim_telemetry_publication_test PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
   add_test(NAME xsim_telemetry_publication COMMAND $<TARGET_FILE:xsim_telemetry_publication_test>)
   set_tests_properties(xsim_telemetry_publication PROPERTIES TIMEOUT 30)
+  add_test(NAME xsim_telemetry_rates_ros COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/telemetry_rates_ros.py
+    --xsim $<TARGET_FILE:xsim> --output ${CMAKE_CURRENT_BINARY_DIR}/telemetry-rates-ros)
+  set_tests_properties(xsim_telemetry_rates_ros PROPERTIES TIMEOUT 100 ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
 endif()

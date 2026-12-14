@@ -265,6 +265,7 @@ int main() {
   const double hover_motor =
       (std::sqrt(physical.mass * physical.gravity / (4 * physical.thrust_coefficient)) -
        FlightController::kMotorArmedZero) / FlightController::kMotorScaling;
+  assert(std::abs(hover_motor - 0.36) < 1e-6);
   FlightControllerParameters calibrated;
   assert(calibrated.set("MPC_THR_HOVER", hover_motor));
   FlightModel raw_model({0, 0, 0}, 0, calibrated);
@@ -306,13 +307,16 @@ int main() {
   raw.type_mask = 128; raw.body_rate.setZero(); raw.thrust = 0.0;
   fly_raw(raw_model, raw, 120);
   const double idle_force = 4 * physical.thrust_coefficient * 100 * 100 / physical.mass;
-  assert(std::abs(raw_model.specific_force_body().norm() - idle_force) < 0.015);
-  assert(raw_model.acceleration().z() < -9.0); // armed idle; not zero-speed freefall
+  const Eigen::Vector3d idle_drag =
+      -physical.linear_drag.cwiseProduct(raw_model.orientation().conjugate() * raw_model.state().velocity);
+  const double expected_specific = (Eigen::Vector3d(0.0, 0.0, idle_force) + idle_drag).norm();
+  assert(std::abs(raw_model.specific_force_body().norm() - expected_specific) < 0.015);
+  assert(raw_model.acceleration().z() < -8.5); // armed idle; not zero-speed freefall
   raw.thrust = 2.0;
   fly_raw(raw_model, raw, 100);
   assert(raw_model.control_output().allocation.saturated());
   assert(raw_model.control_output().normalized_thrust <= 1.0000001);
-  assert(raw_model.acceleration().z() > 70.0);
+  assert(raw_model.acceleration().z() > 40.0);
   assert(raw_model.state().position.allFinite());
   assert(raw_model.request_mode(FlightMode::Land));
   raw_model.step(0.001);
@@ -335,7 +339,11 @@ int main() {
   assert(std::abs(acceleration_model.acceleration().x()) < 0.1);
   fly(acceleration_model, acc, 1000);
   assert(acceleration_model.state().velocity.x() > 1.0);
-  assert(acceleration_model.acceleration().x() > 1.5);
+  const Eigen::Vector3d acc_drag_world = acceleration_model.orientation() *
+      physical.linear_drag.cwiseProduct(acceleration_model.orientation().conjugate() *
+                                        acceleration_model.state().velocity);
+  assert(acceleration_model.acceleration().x() > 1.0);
+  assert(acceleration_model.acceleration().x() + acc_drag_world.x() > 1.5);
 
   // A refused raw packet must not replace a valid PVA/raw source or renew
   // the receiver event consumed by the offboard hysteresis.

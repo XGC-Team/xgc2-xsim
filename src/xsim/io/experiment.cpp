@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "telemetry_rates.hpp"
 #include <xgc2_math/scene/sensor_model.hpp>
 #include <limits>
 #include <set>
@@ -151,14 +152,15 @@ Json experiment_config(const Json &input, int64_t epoch_ns, const std::string &s
   }
   for (auto i = parameters.begin(); i != parameters.end(); ++i)
     require(i.key() == "modelStepMs" || i.key() == "outputPeriodMs" || i.key() == "commandPollMs" ||
-      i.key() == "pointCloudBackend" || i.key() == "fcuParameters" || i.key() == "generation" || i.key() == "frozen", "unknown scene parameter: " + i.key());
+      i.key() == "pointCloudBackend" || i.key() == "fcuParameters" || i.key() == "telemetryRatesHz" ||
+      i.key() == "generation" || i.key() == "frozen", "unknown scene parameter: " + i.key());
   if (parameters.contains("frozen")) require(parameters.at("frozen").is_boolean(), "scene frozen must be a boolean");
   if (parameters.contains("generation")) {
     require(parameters.at("generation").is_object(), "generation parameters must be a numeric object");
     for (const auto &v : parameters.at("generation")) (void)number(v);
   }
-  const auto step = timing(parameters, "modelStepMs", 2);
-  const auto output = timing(parameters, "outputPeriodMs", 8);
+  const auto step = timing(parameters, "modelStepMs", 1);
+  const auto output = timing(parameters, "outputPeriodMs", 5);
   const auto poll = timing(parameters, "commandPollMs", 5);
   require(step <= INT64_MAX - epoch_ns && output <= INT64_MAX - epoch_ns, "native epoch plus timing overflows");
   const auto backend = parameters.value("pointCloudBackend", std::string("auto"));
@@ -169,9 +171,21 @@ Json experiment_config(const Json &input, int64_t epoch_ns, const std::string &s
   for (auto i = fcu.begin(); i != fcu.end(); ++i) require(fcu_validator.set(i.key(), number(i.value())), "invalid FCU parameter: " + i.key());
   if (fcu.contains("MPC_THR_MIN") && fcu.contains("MPC_THR_MAX"))
     require(number(fcu.at("MPC_THR_MIN")) <= number(fcu.at("MPC_THR_MAX")), "FCU MPC_THR_MIN exceeds MPC_THR_MAX");
+  Json telemetry = Json::object();
+  if (parameters.contains("telemetryRatesHz")) {
+    telemetry = parameters.at("telemetryRatesHz");
+    require(telemetry.is_object(), "telemetryRatesHz must be a numeric object");
+    for (auto i = telemetry.begin(); i != telemetry.end(); ++i) {
+      const auto hz = number(i.value());
+      require(hz > 0 && hz <= 1000, "telemetryRatesHz values must be finite positive Hz up to 1000");
+    }
+    try { (void)TelemetryRates{}.patched(telemetry); }
+    catch (const std::invalid_argument &error) { require(false, error.what()); }
+  }
   const bool self_slot = !slot_id.empty();
   Json config{{"epoch_ns", epoch_ns}, {"model_step_ns", step}, {"output_period_ns", output},
     {"input_poll_ns", poll}, {"publish_clock", !self_slot}, {"scene", Json::object()}, {"entities", Json::array()}};
+  if (!telemetry.empty()) config["telemetry_rates_hz"] = std::move(telemetry);
   if (self_slot) config["use_sim_time"] = false;
   if (phase_t0_ns) config["phase_t0_ns"] = *phase_t0_ns;
   // The frozen asset facts are read once by Core. A saved point cloud

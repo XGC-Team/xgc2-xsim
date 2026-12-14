@@ -4,6 +4,7 @@
 
 #include <Eigen/Cholesky>
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
 
 #include <algorithm>
@@ -17,31 +18,46 @@
 namespace xgc_lightweight {
 
 struct RigidBodyParameters {
-  // The asset owner generates every machine value from the declared SDF.
+  // Single-authority calibrated FS-150 physical defaults (P_rec_iso).
+  // Mass, COM, rotor positions, moment ratio, motor channel scaling, and FCU
+  // overrides remain sourced from the pinned FS150 native asset header.
+  static constexpr double kCalibratedThrustCoefficient = 3.591736767485822e-6;
+  static constexpr double kCalibratedMotorTauUp = 0.012;
+  static constexpr double kCalibratedMotorTauDown = 0.020;
+  static constexpr std::array<double, 3> kCalibratedInertiaScale{0.82, 0.68, 0.75};
+  static constexpr std::array<double, 3> kCalibratedLinearDrag{0.55, 0.55, 0.30};
+
   double mass{fs150_native_asset::mass};
   Eigen::Matrix3d inertia{Eigen::Matrix3d::Zero()};
   std::array<Eigen::Vector3d, 4> rotor_position{};
   Eigen::Vector4d rotor_yaw_sign{Eigen::Vector4d::Zero()};
-  double thrust_coefficient{fs150_native_asset::rotors[0].kf};
+  double thrust_coefficient{kCalibratedThrustCoefficient};
   double moment_ratio{fs150_native_asset::rotors[0].moment_constant};
-  double motor_tau_up{fs150_native_asset::rotors[0].tau_up};
-  double motor_tau_down{fs150_native_asset::rotors[0].tau_down};
+  double motor_tau_up{kCalibratedMotorTauUp};
+  double motor_tau_down{kCalibratedMotorTauDown};
   double max_rotor_speed{fs150_native_asset::rotors[0].max_rot_velocity};
   double gravity{9.8066}; // SI gravity magnitude, not a machine calibration
   Eigen::Vector3d body_origin_to_com{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d linear_drag{kCalibratedLinearDrag[0], kCalibratedLinearDrag[1],
+                              kCalibratedLinearDrag[2]}; // body FLU, 1/s
 
   RigidBodyParameters() {
+    const auto &base_rotor = fs150_native_asset::rotors[0];
     for (int i = 0; i < 3; ++i) {
       body_origin_to_com[i] = fs150_native_asset::center_of_mass[i];
-      for (int j = 0; j < 3; ++j) inertia(i, j) = fs150_native_asset::inertia[i][j];
+      for (int j = 0; j < 3; ++j)
+        inertia(i, j) = fs150_native_asset::inertia[i][j] *
+                        std::sqrt(kCalibratedInertiaScale[i] * kCalibratedInertiaScale[j]);
     }
     for (int i = 0; i < 4; ++i) {
       const auto &rotor = fs150_native_asset::rotors[i];
       for (int j = 0; j < 3; ++j) rotor_position[i][j] = rotor.position[j];
       rotor_yaw_sign[i] = rotor.reaction_torque_sign;
-      if (rotor.motor_number != i || rotor.kf != thrust_coefficient ||
-          rotor.moment_constant != moment_ratio || rotor.tau_up != motor_tau_up ||
-          rotor.tau_down != motor_tau_down || rotor.max_rot_velocity != max_rotor_speed)
+      if (rotor.motor_number != i || rotor.kf != base_rotor.kf ||
+          rotor.moment_constant != base_rotor.moment_constant ||
+          rotor.tau_up != base_rotor.tau_up ||
+          rotor.tau_down != base_rotor.tau_down ||
+          rotor.max_rot_velocity != base_rotor.max_rot_velocity)
         throw std::invalid_argument("FS150 asset needs homogeneous motor physics");
     }
   }
@@ -52,7 +68,8 @@ struct RigidBodyParameters {
         motor_tau_down != o.motor_tau_down || max_rotor_speed != o.max_rotor_speed ||
         gravity != o.gravity || inertia != o.inertia ||
         rotor_yaw_sign != o.rotor_yaw_sign ||
-        body_origin_to_com != o.body_origin_to_com)
+        body_origin_to_com != o.body_origin_to_com ||
+        linear_drag != o.linear_drag)
       return false;
     for (int i = 0; i < 4; ++i)
       if (rotor_position[i] != o.rotor_position[i])
@@ -101,11 +118,18 @@ inline void validate_rigid_parameters(const RigidBodyParameters &p) {
       !positive(p.max_rotor_speed) || !std::isfinite(p.gravity) ||
       p.gravity < 0.0 || !std::isfinite(p.moment_ratio) || p.moment_ratio < 0.0 ||
       !p.inertia.allFinite() || !p.body_origin_to_com.allFinite() ||
-      !p.rotor_yaw_sign.allFinite())
+      !p.rotor_yaw_sign.allFinite() || !p.linear_drag.allFinite() ||
+      (p.linear_drag.array() < 0.0).any())
     throw std::invalid_argument("invalid rigid-body parameters");
   if (!p.inertia.isApprox(p.inertia.transpose(), 1e-12) ||
       Eigen::LLT<Eigen::Matrix3d>(p.inertia).info() != Eigen::Success)
     throw std::invalid_argument("inertia must be symmetric positive definite");
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(p.inertia, Eigen::EigenvaluesOnly);
+  if (eig.info() != Eigen::Success)
+    throw std::invalid_argument("inertia eigendecomposition failed");
+  const auto &evals = eig.eigenvalues();
+  if (!(evals(0) > 0.0) || !(evals(0) + evals(1) > evals(2)))
+    throw std::invalid_argument("inertia violates rigid-body triangle inequality");
   for (int i = 0; i < 4; ++i)
     if (!p.rotor_position[i].allFinite() || std::abs(p.rotor_yaw_sign[i]) != 1.0)
       throw std::invalid_argument("invalid rotor position or reaction sign");
@@ -289,9 +313,7 @@ public:
     const auto &rotors = rotor_speed_ref();
     const Eigen::Vector4d f = p.thrust_coefficient * rotors.array().square().matrix();
     const Eigen::Quaterniond qn = ori.normalized();
-    const Eigen::Vector3d lin =
-        Eigen::Vector3d(0.0, 0.0, -p.gravity) +
-        qn * Eigen::Vector3d(0.0, 0.0, f.sum() / p.mass);
+    const Eigen::Vector3d lin = linear_acceleration_world(qn, com_velocity(), f);
     const Eigen::Vector3d ang = angular_acceleration_from_forces(f, w);
     const Eigen::Vector3d &r = p.body_origin_to_com;
     const Eigen::Vector3d base =
@@ -370,16 +392,23 @@ private:
     return prepared_->inverse_inertia * (torque - w.cross(p.inertia * w));
   }
 
+  Eigen::Vector3d linear_acceleration_world(const Eigen::Quaterniond &qn,
+                                            const Eigen::Vector3d &vel_world,
+                                            const Eigen::Vector4d &f) const {
+    const auto &p = parameters();
+    const Eigen::Vector3d v_body = qn.conjugate() * vel_world;
+    const Eigen::Vector3d drag_body = -p.linear_drag.cwiseProduct(v_body);
+    return Eigen::Vector3d(0.0, 0.0, -p.gravity) +
+           qn * (Eigen::Vector3d(0.0, 0.0, f.sum() / p.mass) + drag_body);
+  }
   struct Derivative {
     Eigen::Vector3d position, velocity, angular_velocity;
     Eigen::Vector4d quaternion; // Eigen coefficient order x,y,z,w
   };
   Derivative derivative(const RigidBodyState &s) const {
-    const auto &p = parameters();
     const Eigen::Vector4d f = forces_from(s.rotor_speed);
     const Eigen::Vector3d lin =
-        Eigen::Vector3d(0.0, 0.0, -p.gravity) +
-        s.orientation.normalized() * Eigen::Vector3d(0.0, 0.0, f.sum() / p.mass);
+        linear_acceleration_world(s.orientation.normalized(), s.velocity, f);
     const Eigen::Vector3d ang =
         angular_acceleration_from_forces(f, s.angular_velocity);
     const Eigen::Quaterniond spin(0.0, s.angular_velocity.x(),

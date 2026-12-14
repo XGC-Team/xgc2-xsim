@@ -51,7 +51,7 @@ struct Metrics {
   std::atomic<uint64_t> hold_refused{0}; // velocity commands refused by chassis HOLD
   std::atomic<int64_t> sim_ns{0}, lag_ns{0}, step_latency_ns{0},
       max_step_latency_ns{0};
-  std::atomic<int64_t> last_dt_ns{0}, scheduling_period_ns{2000000},
+  std::atomic<int64_t> last_dt_ns{0}, scheduling_period_ns{1000000},
       realtime_ns{0}, active_wall_ns{0};
   std::atomic<uint64_t> clock_degradations{0};
   std::atomic<bool> paused{false};
