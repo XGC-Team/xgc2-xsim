@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -42,6 +43,23 @@ void start(World &w, const std::shared_ptr<Entity> &e) {
   assert(t->result.success && e->enabled);
 }
 int main() {
+  // A live HIL world starts on wall time even if its session epoch is old.
+  // A paused world retains the supplied epoch until explicitly advanced.
+  for (bool paused : {false, true}) {
+    constexpr int64_t epoch = 1000000000;
+    World live(epoch, 1000000, 5000000, 8, 10000000, {}, true);
+    if (paused) {
+      live.submit(request(live, Op::Pause));
+      live.apply_commands();
+    }
+    const auto before = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    live.start();
+    const auto initial = live.metrics.sim_ns.load();
+    live.stop();
+    assert(paused ? initial == epoch : initial >= before);
+  }
+
   const auto rejected_ros_key = [](const char *kind, const char *key) {
     bool rejected = false;
     try {
