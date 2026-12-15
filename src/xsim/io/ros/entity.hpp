@@ -23,13 +23,15 @@ struct RosEntity {
             ros::CallbackQueue &, const Json &config, std::shared_ptr<void> owner = {},
             std::shared_ptr<PublicationMetrics> telemetry_metrics = {},
             std::shared_ptr<PublicationMetrics> cloud_metrics = {},
-            const int64_t *phase_t0_ns = nullptr);
+            const int64_t *phase_t0_ns = nullptr,
+            bool use_sim_time = true);
   void bind(); // ROS connection worker only; publications become immutable after binding
   bool request_reconcile(); // event thread only; coalesce the desired graph state
   void reconcile(); // ROS connection worker only; bind immutable-generation callbacks
   bool publish(const State &, const TelemetryRates &, bool signal_poll = true); // stable publication shard only
   void publish_sensor(const Sample &, const std::shared_ptr<const SensorPayload> &);
   const Json ros_config;
+  const bool use_sim_time = true;
   std::weak_ptr<Entity> entity;
   World &world;
   std::shared_ptr<void> runtime_owner;

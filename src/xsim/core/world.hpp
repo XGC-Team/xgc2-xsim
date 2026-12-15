@@ -16,7 +16,7 @@ public:
   // `instance` is the 32 hex digit incarnation of this world process; empty draws a random one.
   World(int64_t epoch, int64_t dt = 1000000, int64_t output = 5000000,
         unsigned catchup = 8, int64_t maximum_step = 10000000,
-        std::string instance = {});
+        std::string instance = {}, bool sync_wall_on_start = false);
   ~World();
   World(const World &) = delete;
   void submit(const Ticket &); // nonworld threads; continuous inputs coalesce
@@ -99,6 +99,7 @@ private:
   std::condition_variable started_wake_;
   std::mutex wake_mutex_;
   bool started_ = false;
+  bool sync_wall_on_start_ = false;
   std::exception_ptr startup_error_;
   xgc2::chassis_hold::ChassisHold hold_; // destroyed before the sink, feedback and wake state
   Slot *find_slot(uint64_t id);

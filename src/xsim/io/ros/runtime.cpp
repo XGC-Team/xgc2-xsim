@@ -466,8 +466,9 @@ RuntimeIO make_ros_io(const Json &config, World &world, Sensors &sensors) {
   RuntimeIO io;
   io.attach_entity = [runtime, &world](const std::shared_ptr<Entity> &entity, const Json &settings) {
     const int64_t *phase = runtime->has_phase_t0 ? &runtime->phase_t0_ns : nullptr;
+    const bool use_sim_time = runtime->config.value("use_sim_time", true);
     auto ros = std::make_shared<RosEntity>(entity, world, runtime->inputs, runtime->services, settings, runtime,
-                                         runtime->telemetry_metrics, runtime->cloud_metrics, phase);
+                                         runtime->telemetry_metrics, runtime->cloud_metrics, phase, use_sim_time);
     entity->io = std::make_shared<EntityIO>(EntityIO{
       [ros, runtime] { if (ros->request_reconcile()) runtime->wake_connection(); },
       [ros, runtime](const State &state, const TelemetryRates &rates) {

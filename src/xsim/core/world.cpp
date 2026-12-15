@@ -18,9 +18,10 @@ xgc2::chassis_hold::HoldOptions hold_options(std::string instance, World &world,
 }
 } // namespace
 World::World(int64_t e, int64_t d, int64_t o, unsigned c, int64_t maximum,
-             std::string instance)
+             std::string instance, bool sync_wall_on_start)
     : epoch(e), dt(d), output_period(o), time_(e), next_output_(e), catchup_(c),
-      physics_clock_(d, maximum), hold_(hold_options(std::move(instance), *this, *this), *this) {
+      physics_clock_(d, maximum), sync_wall_on_start_(sync_wall_on_start),
+      hold_(hold_options(std::move(instance), *this, *this), *this) {
   if (e <= 0 || d <= 0 || o <= 0 || d > INT64_MAX-e || !c || e > INT64_MAX - o)
     throw std::invalid_argument(
         "explicit positive session epoch, step and output period required");
@@ -858,6 +859,18 @@ void World::run() {
   bool was_paused = metrics.paused;
   bool catching_up = false;
   try {
+    if (sync_wall_on_start_ && !metrics.paused) {
+      const auto utc_now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::system_clock::now().time_since_epoch()).count();
+      if (utc_now > time_) {
+        time_ = utc_now;
+        metrics.sim_ns = time_;
+        const auto next_index = (time_ - epoch) / output_period + 1;
+        next_output_ = next_index > (INT64_MAX - epoch) / output_period
+                           ? INT64_MAX
+                           : epoch + next_index * output_period;
+      }
+    }
     physics_clock_.rebase(wall, time_);
     wall_offset_ns_ = time_ - wall;
     boundary();

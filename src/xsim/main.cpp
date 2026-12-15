@@ -188,11 +188,14 @@ int main(int argc, char **argv) {
 #endif
     signal(SIGINT, signal_stop);
     signal(SIGTERM, signal_stop);
+    const bool sync_wall_on_start = !config.value("use_sim_time", true);
     xsim::World world(config.at("epoch_ns").get<int64_t>(),
                      config.at("model_step_ns").get<int64_t>(),
                      config.at("output_period_ns").get<int64_t>(),
                      config.value("catchup_batch", 8u),
-                     config.value("max_model_step_ns", int64_t(10000000)));
+                     config.value("max_model_step_ns", int64_t(10000000)),
+                     {},
+                     sync_wall_on_start);
     xsim::Sensors sensors(config.value("scene", xsim::Json::object()),
                           config.value("sensor_workers", 2u),
                           std::chrono::milliseconds(sensor_initialization_timeout_ms),

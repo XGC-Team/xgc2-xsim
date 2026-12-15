@@ -35,8 +35,9 @@ RosEntity::RosEntity(const std::shared_ptr<Entity> &e, World &w,
                      const Json &config, std::shared_ptr<void> owner,
                      std::shared_ptr<PublicationMetrics> telemetry_metrics,
                      std::shared_ptr<PublicationMetrics> cloud_metrics,
-                     const int64_t *phase_t0_ns)
-    : ros_config(config), entity(e), world(w), runtime_owner(std::move(owner)),
+                     const int64_t *phase_t0_ns,
+                     bool use_sim_time_flag)
+    : ros_config(config), use_sim_time(use_sim_time_flag), entity(e), world(w), runtime_owner(std::move(owner)),
       input_queue(iq), service_queue(sq), telemetry_metrics(std::move(telemetry_metrics)),
       cloud_metrics(std::move(cloud_metrics)),
       rng(ros_config.value("mocap_seed", 1u)),
@@ -203,7 +204,7 @@ void RosEntity::reconcile() {
           ControlSample control;
           control.op = Op::Pva;
           control.key = {e->id, gen};
-          control.at = stamp;
+          control.at = use_sim_time ? stamp : 0;
           auto &p = control.pva;
           p.coordinate_frame = m->coordinate_frame;
           p.type_mask = m->type_mask;
@@ -234,7 +235,7 @@ void RosEntity::reconcile() {
           ControlSample control;
           control.op = Op::Attitude;
           control.key = {e->id, gen};
-          control.at = stamp;
+          control.at = use_sim_time ? stamp : 0;
           control.attitude.q = {m->orientation.w, m->orientation.x, m->orientation.y,
                            m->orientation.z};
           control.attitude.body_rate = {m->body_rate.x, m->body_rate.y,
